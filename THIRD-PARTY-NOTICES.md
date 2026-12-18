@@ -1,6 +1,6 @@
 # Third-Party Notices & Credits / Avisos de Terceros y Créditos
 
-**Vodka NoMesh LowSpec v1.1.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
+**Vodka NoMesh LowSpec v1.1.1** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
 
 ## Upstream Projects
 

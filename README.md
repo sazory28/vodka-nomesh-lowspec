@@ -1,4 +1,4 @@
-# VODKA NoMesh LowSpec `v1.1.0`
+# VODKA NoMesh LowSpec `v1.1.1`
 
 **Edición optimizada de VODKA NoMesh para GPUs de 4–8 GB VRAM y tarjetas sin Mesh Shaders (AMD Radeon RX y NVIDIA GeForce GTX/RTX)**
 *Optimized VODKA NoMesh edition for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (AMD Radeon RX & NVIDIA GeForce GTX/RTX)*
@@ -8,7 +8,9 @@
 
 ---
 
-## Español — Novedades `v1.1.0`, actualización segura y guía rápida
+## Español — Novedades `v1.1.1`, actualización segura y guía rápida
+
+> **Parche `v1.1.1`:** corrige el aviso de **`Configuración del PC → Ajustes para tu VRAM`** en tarjetas de **6 GB VRAM** para que recomiende y aplique **texturas `−1 nivel`** (perfil LowSpec de 6 GB) en lugar de pedir `−2 niveles`, conservando la nitidez del personaje y del mundo (`−2 niveles` se mantiene solo para tarjetas de **4 GB VRAM**). El motor `vodka.exe` y el caché de shaders permanecen 100 % idénticos a `v1.1.0`.
 
 ### Resultados reales medidos en hardware (`v1.0.0` vs `v1.1.0`)
 Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** con exactamente la misma configuración (`1664×936`, XeSS Calidad, FG OFF, texturas −1, distancia 75 %, multitud/tráfico 65 %, sombras `far`):
@@ -42,10 +44,10 @@ Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** 
 
 ---
 
-### Cómo actualizar desde `v1.0.0` sin perder tus partidas ni tu caché
+### Cómo actualizar desde `v1.0.0` o `v1.1.0` sin perder tus partidas ni tu caché
 
-> **Importante:** el ZIP de `v1.1.0` **NUNCA** incluye ni sobrescribe tus carpetas **`data/`** (partidas guardadas, fotos del Modo Foto y `settings.ini`), **`cache/`** (shaders y pipelines compilados), **`mods/`**, ni tus archivos **`launcher-config.json`**, **`bindings.ini`** o los runtimes ya descargados (`D3D12/`, `xess/`, `fsr/`, `dittosr/`, `SDL3.dll`).
-> Además, `v1.1.0` mantiene **0 % de invalidación de caché `VSH2`**: **NO necesitas volver a ejecutar `Preparar shaders`**.
+> **Importante:** el ZIP de `v1.1.1` **NUNCA** incluye ni sobrescribe tus carpetas **`data/`** (partidas guardadas, fotos del Modo Foto y `settings.ini`), **`cache/`** (shaders y pipelines compilados), **`mods/`**, ni tus archivos **`launcher-config.json`**, **`bindings.ini`** o los runtimes ya descargados (`D3D12/`, `xess/`, `fsr/`, `dittosr/`, `SDL3.dll`).
+> Además, `v1.1.1` mantiene **0 % de invalidación de caché `VSH2`**: **NO necesitas volver a ejecutar `Preparar shaders`**.
 
 #### Paso previo recomendado (respaldo en 5 segundos)
 1. Cierra por completo GTA 6 y `vodka-launcher.exe`.
@@ -54,11 +56,11 @@ Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** 
 #### Opción A — Actualizar encima de tu carpeta actual *(Recomendada)*
 1. Abre tu carpeta existente de `Vodka-NoMesh-LowSpec`.
 2. **Borra únicamente la carpeta `shader-replace\`** antigua (para evitar mezclar archivos de versiones anteriores). **No borres `data\`, `cache\`, `mods\`, `launcher-config.json`, `bindings.ini` ni los runtimes.**
-3. Extrae el contenido completo de `vodka-nomesh-lowspec-v1.1.0-win64.zip` dentro de esa misma carpeta y acepta **Reemplazar archivos**.
+3. Extrae el contenido completo de `vodka-nomesh-lowspec-v1.1.1-win64.zip` dentro de esa misma carpeta y acepta **Reemplazar archivos**.
 4. Abre `vodka-launcher.exe` y pulsa **`Jugar`** directamente. Tu caché de shaders y tus partidas seguirán intactas.
 
 #### Opción B — Instalar en una carpeta nueva conservando tus datos
-1. Extrae `vodka-nomesh-lowspec-v1.1.0-win64.zip` en una carpeta nueva (ej. `C:\VodkaLowSpec-1.1\`).
+1. Extrae `vodka-nomesh-lowspec-v1.1.1-win64.zip` en una carpeta nueva (ej. `C:\VodkaLowSpec-1.1\`).
 2. Copia desde tu carpeta anterior las carpetas **`data\`**, **`cache\`** y **`mods\`**, más los archivos **`launcher-config.json`** y **`bindings.ini`** (también puedes importar partidas desde `Ajustes → Juego y rutas`).
 3. Copia también tus carpetas de runtimes (`D3D12\`, `xess\`, `fsr\`, `SDL3.dll`) o vuelve a pulsar `Instalar recomendados` en la pestaña `Componentes`.
 
@@ -66,7 +68,7 @@ Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** 
 
 ### Instalación nueva (primera vez)
 
-1. **Descarga** `vodka-nomesh-lowspec-v1.1.0-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una carpeta limpia (ej. `C:\VodkaLowSpec\`).
+1. **Descarga** `vodka-nomesh-lowspec-v1.1.1-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una carpeta limpia (ej. `C:\VodkaLowSpec\`).
 2. **Verifica el `SHA-256`** (ver tabla abajo). Si aparece el aviso azul de **Windows Defender SmartScreen** (*«Windows protegió su PC»*), es normal en ejecutables open-source sin firma comercial de pago: pulsa **Más información → Ejecutar de todas formas** solo tras comprobar que el hash coincide con `SHA256SUMS.txt`.
 3. **Abre `vodka-launcher.exe`** y selecciona la carpeta de tu juego (donde está `game_scarlett_master.exe`). `vodka.exe` se detecta automáticamente.
 4. **Revisa `Configuración del PC`:**
@@ -88,22 +90,24 @@ Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** 
 Ejecuta en PowerShell dentro de la carpeta donde descargaste o extrajiste los archivos:
 
 ```powershell
-Get-FileHash vodka-nomesh-lowspec-v1.1.0-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
+Get-FileHash vodka-nomesh-lowspec-v1.1.1-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
 ```
 
 | Archivo | SHA-256 |
 | :--- | :--- |
-| `vodka-nomesh-lowspec-v1.1.0-win64.zip` | `C2B328DD80B3A9DD45ECBAF10B16AEB3DFB8BE7C1EA06345966EF0650A2F76A8` |
-| `vodka-launcher.exe` (`v1.1.0`) | `9253C8ED8881F8C31BB8E9F6F6D5082B57BF06DE063F752A2C6BF8F24375DC65` |
+| `vodka-nomesh-lowspec-v1.1.1-win64.zip` | `8779FE541C9DC77ED7C31C8BD694E42B8346E66F80FC88666D866E8AD2F6E812` |
+| `vodka-launcher.exe` (`v1.1.1`) | `8A0575AF193D9594AF3A6638095BCBA7D8D01A8BDFCF57C461C6A90D261FDFEC` |
 | `vodka.exe` (`LowSpec v1.1.0`) | `88D04D07318B5B7CC45FCF035DB9BF4DCF9E902E4AEEEA7252B064EB46C50384` |
 
 Los mismos hashes (incluido el del archivo `.zip`) se publican en [SHA256SUMS.txt](SHA256SUMS.txt).
 
 ---
 
-## English — `v1.1.0` Overview & Safe Upgrade Guide
+## English — `v1.1.1` Overview & Safe Upgrade Guide
 
-**VODKA NoMesh LowSpec `v1.1.0`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** with selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`), tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
+**VODKA NoMesh LowSpec `v1.1.1`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** with selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`), tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
+
+- **`v1.1.1` hotfix**: fixes **PC Setup → Settings for your VRAM** on 6 GB GPUs (`5–6.9 GB`) so it recommends and applies **Texture Detail `−1 level`** (`LowSpec 6 GB VRAM profile`) instead of prompting for `−2 levels` (4 GB GPUs `< 5 GB` still recommend `−2 levels`). `vodka.exe` is unchanged from `v1.1.0`.
 
 ### What's New in `v1.1.0` (Tested on RX 5600 XT 6 GB vs `v1.0.0`)
 - **+34.6 % 1% Low FPS** (`8.18 → 11.01 FPS`), **−5.35 ms p99** (`64.29 → 58.94 ms`), **−56 % `>100 ms` stutters**, **0.00 % `>200 ms` hitches** in open world, **−376 to −468 MB VRAM**, and **−877 to −1,241 MB commit RAM**, with **0 % shader cache invalidation**.
@@ -111,15 +115,15 @@ Los mismos hashes (incluido el del archivo `.zip`) se publican en [SHA256SUMS.tx
 - **CPU, streaming & audio SIMD**: `mesh_emu` root binding elision (~28,930 elided/frame), persistent 8 GiB plain-ZLIB `dstorage` store + 256 KiB batching + off-lock `inflate_cache` eviction, AVX2+FMA DSP reverb, `larp-opus` IMDCT RTCD, and AVX2/SSE2 SIMD XMA decoder (`#1020`).
 - **Photo Mode PNG, controls & launcher**: full-resolution SDR PNG export (`#1756`, saved to `data/screenshots/photo-*.png`), non-16:9 phone photo pitch fix (`RDNA #118`), independent left/right stick sensitivity & quadratic curves (`#2812`), swapped left-handed mouse buttons (`#1994`), live WDDM HAGS check, and per-adapter GPU driver version reporting.
 
-### How to Upgrade Safely from `v1.0.0` (Without Losing Saves or Shader Cache)
-> The `v1.1.0` ZIP **never** contains or overwrites `data/` (saves, `settings.ini`, screenshots), `cache/` (compiled shaders & pipelines), `mods/`, `launcher-config.json`, `bindings.ini`, or downloaded runtimes (`D3D12/`, `xess/`, `fsr/`, `SDL3.dll`). **You do NOT need to re-run `Prepare Shaders`.**
+### How to Upgrade Safely from `v1.0.0` / `v1.1.0` (Without Losing Saves or Shader Cache)
+> The `v1.1.1` ZIP **never** contains or overwrites `data/` (saves, `settings.ini`, screenshots), `cache/` (compiled shaders & pipelines), `mods/`, `launcher-config.json`, `bindings.ini`, or downloaded runtimes (`D3D12/`, `xess/`, `fsr/`, `SDL3.dll`). **You do NOT need to re-run `Prepare Shaders`.**
 
 1. Close GTA 6 and `vodka-launcher.exe`, and optionally make a quick backup copy of your **`data/`** folder (`data\7952987A\saves\`).
-2. **In-place upgrade (Recommended)**: delete **only** the old `shader-replace/` folder, extract `vodka-nomesh-lowspec-v1.1.0-win64.zip` over your existing folder, accept replacing files, and launch `vodka-launcher.exe` → **Play**.
+2. **In-place upgrade (Recommended)**: delete **only** the old `shader-replace/` folder, extract `vodka-nomesh-lowspec-v1.1.1-win64.zip` over your existing folder, accept replacing files, and launch `vodka-launcher.exe` → **Play**.
 3. **Fresh-folder upgrade**: extract into a new folder and copy `data/`, `cache/`, `mods/`, `launcher-config.json`, `bindings.ini` (and optionally your runtime folders) from your previous folder, or use the built-in Save Importer in **Settings → Game & Paths**.
 
 ### Quick Setup (First-Time Users)
-1. Extract `vodka-nomesh-lowspec-v1.1.0-win64.zip` completely (including `shader-replace/`) into one clean folder and verify `SHA-256` against `SHA256SUMS.txt` (SmartScreen may warn on unsigned open-source `.exe` files).
+1. Extract `vodka-nomesh-lowspec-v1.1.1-win64.zip` completely (including `shader-replace/`) into one clean folder and verify `SHA-256` against `SHA256SUMS.txt` (SmartScreen may warn on unsigned open-source `.exe` files).
 2. Run `vodka-launcher.exe`, select your game folder (`game_scarlett_master.exe`), check **PC Setup** (pagefile, BIOS Resizable BAR, live HAGS & driver version), and install recommended **Runtimes** (`Agility SDK`, `SDL3`, `Intel XeSS`).
 3. Run **Prepare Shaders** once, then click **Play**.
 

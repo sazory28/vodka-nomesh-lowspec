@@ -1,5 +1,5 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.1.0
+  VODKA NOMESH LOWSPEC v1.1.1
   Base: VODKA NoMesh 0.8.6 + backports de VODKA 0.7.2-0.7.7 y Legacy 0.8.7-0.8.8
   Edicion optimizada para GPUs de 4-8 GB VRAM y tarjetas sin Mesh Shaders
   Compatible con AMD Radeon RX (5500/5600/5700...) y NVIDIA GTX/RTX (1060/1660/2060...)
@@ -8,7 +8,7 @@
 
 IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
 ------------------------------------------------------
-- Incluye: vodka-launcher.exe (v1.1.0), vodka.exe (motor LowSpec v1.1.0),
+- Incluye: vodka-launcher.exe (v1.1.1), vodka.exe (motor LowSpec v1.1.0),
   la carpeta shader-replace/ (278 archivos verificados), licencias y
   sumas de verificacion SHA-256.
 - NO incluye el juego (game_scarlett_master.exe), partidas guardadas
@@ -17,11 +17,11 @@ IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
   Debes tener tu propia copia del juego en tu PC.
 
 
-COMO ACTUALIZAR DESDE v1.0.0 SIN PERDER TUS PARTIDAS NI TU CACHE
-----------------------------------------------------------------
-Si ya tenias VODKA NoMesh LowSpec v1.0.0 instalado, actualizar a v1.1.0
-es completamente seguro y NO borra tus partidas, ajustes, fotos, mods ni
-tu cache de shaders:
+COMO ACTUALIZAR DESDE v1.0.0 / v1.1.0 SIN PERDER TUS PARTIDAS NI TU CACHE
+-------------------------------------------------------------------------
+Si ya tenias VODKA NoMesh LowSpec v1.0.0 o v1.1.0 instalado, actualizar a
+v1.1.1 es completamente seguro y NO borra tus partidas, ajustes, fotos,
+mods ni tu cache de shaders:
 
   PASO 0 — CIERRA TODO Y HAZ UN RESPALDO RAPIDO (RECOMENDADO)
     1. Cierra por completo GTA 6 y vodka-launcher.exe.
@@ -31,7 +31,7 @@ tu cache de shaders:
        (data\settings.ini).
 
   OPCION A — ACTUALIZAR ENCIMA DE TU CARPETA ACTUAL (RECOMENDADA)
-    El ZIP de v1.1.0 NUNCA contiene ni sobrescribe:
+    El ZIP de v1.1.1 NUNCA contiene ni sobrescribe:
       - data\               (tus partidas, settings.ini y fotos PNG)
       - cache\              (tu cache de shaders y pipelines ya compilados)
       - mods\               (tus mods instalados)
@@ -42,15 +42,15 @@ tu cache de shaders:
     1. Abre tu carpeta actual de Vodka-NoMesh-LowSpec.
     2. Borra UNICAMENTE la carpeta "shader-replace\" antigua (para evitar
        mezclar archivos de versiones viejas). NO borres ninguna otra carpeta.
-    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.1.0-win64.zip
+    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.1.1-win64.zip
        dentro de esa misma carpeta y acepta "Reemplazar archivos".
     4. Abre vodka-launcher.exe y pulsa "Jugar" directamente.
-       - NO necesitas volver a ejecutar "Preparar shaders": v1.1.0 tiene
-         0 % de invalidacion de cache VSH2 respecto a v1.0.0 y reutiliza
-         todos tus shaders traducidos.
+       - NO necesitas volver a ejecutar "Preparar shaders": v1.1.1 tiene
+         0 % de invalidacion de cache VSH2 respecto a v1.0.0/v1.1.0 y
+         reutiliza todos tus shaders traducidos.
 
   OPCION B — INSTALACION LIMPIA EN CARPETA NUEVA CONSERVANDO TODO
-    1. Extrae vodka-nomesh-lowspec-v1.1.0-win64.zip en una carpeta nueva
+    1. Extrae vodka-nomesh-lowspec-v1.1.1-win64.zip en una carpeta nueva
        (por ejemplo C:\VodkaLowSpec-1.1\).
     2. Copia desde tu carpeta anterior:
        - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, SDL3.dll
@@ -62,8 +62,13 @@ tu cache de shaders:
        y pulsa "Jugar".
 
 
-NOVEDADES PRINCIPALES DE v1.1.0
--------------------------------
+NOVEDADES PRINCIPALES DE v1.1.1 (sobre v1.1.0)
+----------------------------------------------
+- Correccion en "Configuracion del PC -> Ajustes para tu VRAM": las
+  tarjetas de 6 GB VRAM ahora recomiendan y aplican detalle de texturas
+  "-1 nivel" (perfil LowSpec 6 GB) en vez de "-2 niveles", conservando
+  la nitidez de personajes y mundo. "-2 niveles" se mantiene solo para
+  tarjetas de 4 GB VRAM (< 5 GB).
 - Menos VRAM y RAM en tarjetas de 4-8 GB (-376 a -468 MB VRAM y hasta
   -1,241 MB RAM medidos en RX 5600 XT 6 GB) gracias al techo dinamico de
   texturas, bloques iniciales de 32 MiB y reciclaje automatico de slabs.

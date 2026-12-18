@@ -58,13 +58,16 @@ impl Check {
 }
 
 /// Recommended console profile and texture detail for a card with
-/// `vram_gb` GB: Series S up to 10 GB, textures two levels down up to 6 GB
-/// (suggested, never forced: the Setup tab applies it on request).
+/// `vram_gb` GB: Series S up to 10 GB, textures one level down for 6 GB
+/// LowSpec cards, and two levels down below 5 GB (suggested, never forced:
+/// the Setup tab applies it on request).
 pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> {
     if vram_gb <= 0.0 {
         None
-    } else if vram_gb < 7.0 {
+    } else if vram_gb < 5.0 {
         Some(("series-s", "2 levels down"))
+    } else if vram_gb < 7.0 {
+        Some(("series-s", "1 level down"))
     } else if vram_gb < 11.0 {
         Some(("series-s", "default"))
     } else {
@@ -386,11 +389,15 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     let ok = console == want_console
         && (want_texture == "default"
             || texture == want_texture
-            || (want_texture == "2 levels down" && texture == "1 level down"));
+            || (want_texture == "1 level down" && texture == "2 levels down"));
     let wanted = if want_texture == "default" {
         "Series S".to_owned()
-    } else if ok && texture == "1 level down" {
-        "Series S and Texture Detail −1 level (LowSpec 6 GB VRAM profile)".to_owned()
+    } else if want_texture == "1 level down" {
+        if ok && texture == "2 levels down" {
+            "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        } else {
+            "Series S and Texture Detail −1 level (LowSpec 6 GB VRAM profile)".to_owned()
+        }
     } else {
         "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
     };
@@ -1255,7 +1262,8 @@ mod tests {
 
     #[test]
     fn presets_follow_vram() {
-        assert_eq!(recommended_preset(5.9), Some(("series-s", "2 levels down")));
+        assert_eq!(recommended_preset(4.0), Some(("series-s", "2 levels down")));
+        assert_eq!(recommended_preset(5.9), Some(("series-s", "1 level down")));
         assert_eq!(recommended_preset(8.0), Some(("series-s", "default")));
         assert_eq!(recommended_preset(10.0), Some(("series-s", "default")));
         assert_eq!(recommended_preset(12.0), None);
@@ -1818,9 +1826,18 @@ mod tests {
         let facts = Facts { vram_gb: 6.0, ..Facts::default() };
         let ok1 = check_preset(&facts, "series-s", "1 level down").unwrap();
         assert_eq!(ok1.status, Status::Ok);
+        assert!(ok1.detail.contains("−1 level"));
         let ok2 = check_preset(&facts, "series-s", "2 levels down").unwrap();
         assert_eq!(ok2.status, Status::Ok);
         let warn = check_preset(&facts, "series-s", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
+        assert!(warn.detail.contains("−1 level"));
+
+        let four_gb = Facts { vram_gb: 4.0, ..Facts::default() };
+        let warn_4g = check_preset(&four_gb, "series-s", "1 level down").unwrap();
+        assert_eq!(warn_4g.status, Status::Warn);
+        assert!(warn_4g.detail.contains("−2 levels"));
+        let ok_4g = check_preset(&four_gb, "series-s", "2 levels down").unwrap();
+        assert_eq!(ok_4g.status, Status::Ok);
     }
 }

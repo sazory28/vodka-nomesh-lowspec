@@ -3910,6 +3910,7 @@ let saveSourcesNotice: typeof notice
 function recommendedPreset(): { console: string; texture: string } | null {
   const gb = (hardware?.vramBytes ?? 0) / 2 ** 30
   if (gb <= 0) return null
+  if (gb < 5) return { console: 'series-s', texture: '2 levels down' }
   if (gb < 7) return { console: 'series-s', texture: '1 level down' }
   if (gb < 11) return { console: 'series-s', texture: 'default' }
   return null
@@ -5148,7 +5149,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('LowSpec releases')}">
-              <span class="rail-update-ver">v1.1.0</span>
+              <span class="rail-update-ver">v1.1.1</span>
               <span class="rail-update-label">${tx('LowSpec releases')}</span>
             </button>
           </div>

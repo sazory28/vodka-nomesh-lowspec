@@ -1,5 +1,10 @@
 # Changelog
 
+## LowSpec 1.1.1 - Fix 6 GB VRAM recommendation in PC Setup
+
+- **PC Setup (`Settings for your VRAM`)**: 6 GB VRAM GPUs (`5–6.9 GB`, e.g., RX 5600 XT / GTX 1060 / RTX 2060) now recommend and apply **Series S + Texture Detail −1 level** (`LowSpec 6 GB VRAM profile`) instead of warning to lower textures to `−2 levels` (both `−1` and `−2` are accepted as OK). Cards below 5 GB VRAM (4 GB) keep the `−2 levels` recommendation.
+- **`vodka.exe` unchanged from `v1.1.0`** (**0 % shader cache invalidation**, no `Prepare Shaders` required).
+
 ## LowSpec 1.1.0 - VRAM 4–8 GB, stability, streaming, audio SIMD, Photo Mode PNG & launcher upgrades
 
 > **Base**: VODKA NoMesh LowSpec `v1.0.0` (VODKA NoMesh `0.8.6`) + selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`).

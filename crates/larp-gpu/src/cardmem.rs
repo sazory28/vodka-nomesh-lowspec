@@ -126,6 +126,11 @@ impl Figures {
         self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
     }
 
+    /// Whether the card's reported usage has exceeded the effective budget.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
+
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
     /// textures of the next frames take with no heap made. A sixteenth of
@@ -366,6 +371,11 @@ fn card_pressure_limit(f: Figures, pct: u64) -> u32 {
 }
 
 static PEER_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PEER_SHARED_LEVEL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn shared_pressure() -> u64 {
+    PEER_SHARED_LEVEL.load(Relaxed)
+}
 
 fn shared_level(previous: u64, budget: u64, used: u64) -> u64 {
     if budget == 0 { return 0; }
@@ -376,10 +386,9 @@ fn shared_level(previous: u64, budget: u64, used: u64) -> u64 {
 }
 
 pub(crate) fn peer_shared_sample(budget: u64, used: u64) {
-    static LEVEL: AtomicU64 = AtomicU64::new(0);
-    let old = LEVEL.load(Relaxed);
+    let old = PEER_SHARED_LEVEL.load(Relaxed);
     let next = shared_level(old, budget, used);
-    if old != next && LEVEL.compare_exchange(old, next, Relaxed, Relaxed).is_ok() {
+    if old != next && PEER_SHARED_LEVEL.compare_exchange(old, next, Relaxed, Relaxed).is_ok() {
         tracing::info!(level = next, previous = old, budget_mb = budget >> 20, used_mb = used >> 20,
             "WDDM non-local memory pressure (0 normal, 1 high, 2 critical)");
     }
@@ -779,7 +788,11 @@ fn rx_copy_cap_pct_is_bounded_and_preserves_stock_default() {
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    needs_upscaler_room(crate::rr::ready(), crate::dlssfg::generated_each(), crate::xefg::presents())
+}
+
+fn needs_upscaler_room(rr: bool, dlss_frames: u32, xess_presents: bool) -> bool {
+    rr || dlss_frames > 0 || xess_presents
 }
 
 /// Start checking for stranded texture memory once sampled use passes the
@@ -972,6 +985,18 @@ mod tests {
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
         assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn xess_frame_generation_reserves_the_same_small_card_headroom() {
+        assert!(!needs_upscaler_room(false, 0, false));
+        assert!(needs_upscaler_room(true, 0, false));
+        assert!(needs_upscaler_room(false, 1, false));
+        let xess = needs_upscaler_room(false, 0, true);
+        assert!(xess);
+        assert_eq!(placement_cap(EIGHT_GB_BUDGET, false) - placement_cap(EIGHT_GB_BUDGET, xess), UPSCALER_ROOM);
+        assert_eq!(placement_cap(16 * GIB, false), placement_cap(16 * GIB, xess));
+        assert_eq!(placement_cap(EIGHT_GB_BUDGET, xess), placement_cap(EIGHT_GB_BUDGET, needs_upscaler_room(true, 2, true)));
     }
 
     #[test]

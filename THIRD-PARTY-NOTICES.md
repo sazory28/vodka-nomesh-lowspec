@@ -1,13 +1,13 @@
 # Third-Party Notices & Credits / Avisos de Terceros y Créditos
 
-**Vodka NoMesh LowSpec v1.0.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
+**Vodka NoMesh LowSpec v1.1.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
 
 ## Upstream Projects
 
 1. **VODKA** (`skuza-oss/vodka`) — GNU General Public License v3.0 (GPL-3.0).
-   - Core runtime, official Tauri launcher architecture, UI design, settings/keybind editors, PC Setup, Mods manager, and Runtime verifier.
-2. **VODKA NoMesh / `larp-nomesh-patch`** (`cgz12345/larp-nomesh-patch`) — GNU General Public License v3.0 (GPL-3.0).
-   - Mesh Shader compute emulation (`mesh_emu`), NoMesh shader variants, non-RT ambient GI, and Windows AMD RDNA1/NoMesh compatibility base (`v0.8.6`).
+   - Core runtime, official Tauri launcher architecture, UI design, settings/keybind editors, PC Setup, Mods manager, Runtime verifier, and selective `v0.7.2–v0.7.7` improvements backported into `v1.1.0` (VRAM budgeting/slabs, persistent `dstorage` store, AVX2/SSE2 DSP/XMA/Opus SIMD, Photo Mode SDR PNG export, per-stick curves, left-handed mouse support, live WDDM HAGS & per-adapter driver reporting, and AMD startup PSO crash recovery journal).
+2. **VODKA NoMesh / `vodka-legacy` / `larp-nomesh-patch`** (`cgz12345/larp-nomesh-patch`, `cgz12345/vodka-legacy`) — GNU General Public License v3.0 (GPL-3.0).
+   - Mesh Shader compute emulation (`mesh_emu`), NoMesh shader variants, non-RT ambient GI, Windows AMD RDNA1/NoMesh compatibility base (`v0.8.6`), and selective `v0.8.7–v0.8.8` backports (legacy copy/barrier hardening, terrain reload guard, and `mesh_emu` root binding elision).
 3. **LARP** (`larpcity/larp`) — Original Xbox Scarlett compatibility runtime base.
 
 ## Bundled Third-Party Component Notices

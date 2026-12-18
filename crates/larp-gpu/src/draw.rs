@@ -5658,7 +5658,7 @@ impl State {
         // memory, which must be refreshed every frame so streamed geometry is
         // never drawn from stale buffers).
         let needs_owned_use = |shadow: &crate::shadow::Shadow| {
-            cfg!(feature = "diagnostics") || shadow.fed() || shadow.has_uploaded()
+            cfg!(feature = "diagnostics") || crate::barriers::legacy::enabled() || shadow.fed() || shadow.has_uploaded()
         };
         let mut held_fallback = false;
         list.defer_refresh_batch(|batch| {
@@ -7246,7 +7246,11 @@ impl State {
                         self.host_word(false, kind, u.slot, u.dword, memory.as_ref());
                     continue;
                 }
-                let listed = made.iter().find(|m| m.0 == u.slot && u.root == RootType::Table);
+                let listed = if u.root == RootType::Table {
+                    made.iter().find(|m| m.0 == u.slot)
+                } else {
+                    None
+                };
                 slice[u.index as usize] = match listed {
                     Some(&(_, offset)) => offset,
                     None => self.user_value(false, u.slot, u.root, u.dword),

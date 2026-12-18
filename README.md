@@ -1,58 +1,85 @@
-# VODKA NoMesh LowSpec `v1.0.0`
+# VODKA NoMesh LowSpec `v1.1.0`
 
 **Edición optimizada de VODKA NoMesh para GPUs de 4–8 GB VRAM y tarjetas sin Mesh Shaders (AMD Radeon RX y NVIDIA GeForce GTX/RTX)**
 *Optimized VODKA NoMesh edition for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (AMD Radeon RX & NVIDIA GeForce GTX/RTX)*
 
-> Basado en **VODKA NoMesh `v0.8.6`** ([cgz12345/larp-nomesh-patch](https://github.com/cgz12345/larp-nomesh-patch)) y **VODKA** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) bajo licencia **GNU GPLv3**.
+> Basado en **VODKA NoMesh `v0.8.6`** ([cgz12345/larp-nomesh-patch](https://github.com/cgz12345/larp-nomesh-patch)) con backports selectivos de **VODKA `v0.7.2–v0.7.7`** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) y **VODKA Legacy `v0.8.7–v0.8.8`** ([cgz12345/vodka-legacy](https://github.com/cgz12345/vodka-legacy)) bajo licencia **GNU GPLv3**.
 > **Este repositorio y sus lanzamientos NO contienen archivos del juego, ejecutables del título (`game_scarlett_master.exe`), partidas guardadas ni cachés de shaders.**
 
 ---
 
-## Español — Guía rápida y características
+## Español — Novedades `v1.1.0`, actualización segura y guía rápida
 
-### ¿Qué mejora LowSpec `v1.0.0`?
-Probado y medido a fondo en hardware real de **6 GB VRAM sin Mesh Shaders ni Ray Tracing** (AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR):
+### Resultados reales medidos en hardware (`v1.0.0` vs `v1.1.0`)
+Probado durante 10,000 frames continuos (7 min 17 s) en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** con exactamente la misma configuración (`1664×936`, XeSS Calidad, FG OFF, texturas −1, distancia 75 %, multitud/tráfico 65 %, sombras `far`):
 
-| Escenario (RX 5600 XT 6 GB, 1664×936, XeSS Calidad, FG OFF) | VODKA NoMesh 0.8.6 base | **LowSpec `v1.0.0`** | Mejora |
+| Métrica (RX 5600 XT 6 GB, mismos ajustes) | LowSpec `v1.0.0` | **LowSpec `v1.1.0`** | Diferencia |
 | :--- | :---: | :---: | :---: |
-| Ciudad densa (`6000–7499` frames) | 18.51 FPS | **21.46 FPS** | **+2.95 FPS (`−7.44 ms`)** |
-| Ciudad media (`4500–5999` frames) | 19.86 FPS | **23.00 FPS** | **+3.14 FPS** |
-| Zonas abiertas / carretera | ~23–25 FPS | **25–29 FPS** | **+3–4 FPS** |
-| Tirones `>200 ms` (con ReBAR activo) | Frecuentes | **0.00 %** | Fluidez estable |
-| Barreras `scoped_barriers` en `mesh_emu` | 1,552 / frame | **243 / frame** | **−84.6 % flushes GPU** |
-| Bug de arena/terreno negro cercano (AMD RDNA1) | Presente | **Corregido** | Terreno 100 % limpio |
+| FPS promedio global (`>=1000` frames) | 22.40 FPS (`44.65 ms`) | **23.24 FPS (`43.03 ms`)** | **+0.84 FPS (`−1.62 ms`)** |
+| **1 % Low global (fluidez real)** | 8.18 FPS | **11.01 FPS** | **+34.6 % (+2.83 FPS)** |
+| Frametime p99 | 64.29 ms | **58.94 ms** | **−5.35 ms** |
+| Tirones `>100 ms` | 0.16 % | **0.07 %** | **−56 % menos tirones** |
+| Tirones `>200 ms` en mundo abierto (`3000–9999`) | — | **0.00 %** | 7,000 frames sin congelamientos |
+| Mundo abierto (`3000–5999` frames) | 20.98–21.08 FPS | **24.35–25.17 FPS** | **1 % low `14.20 → 18.52 FPS`** |
+| **VRAM en uso** (min 4 / min 7) | 5,228 MB | **4,852 MB / 4,760 MB** | **−376 a −468 MB VRAM** |
+| **RAM del proceso (commit)** (min 4 / min 7) | 15,592 MB | **14,715 MB / 14,351 MB** | **−877 a −1,241 MB RAM** |
+| Invalidación de caché de shaders (`VSH2`) | — | **0 %** (`19,109` reutilizados) | **Sin re-preparar shaders** |
 
-### Novedades incluidas
-- **Motor optimizado (`vodka.exe`) sin pérdida visual:**
-  - Deduplicación de barreras UAV en `mesh_emu` (`VODKA_RX_DEDUP_ARGS_BARRIER=1`, elimina el 84.6 % de flushes GPU redundantes).
-  - Omisión automática de pases de cómputo de ray tracing muertos en GPUs sin RT (`VODKA_RX_SKIP_DEAD_RT=1`) y BVH mínimo (`VODKA_RX_NO_RT_MINIMAL_BVH=1`).
-  - Gestión ajustada de VRAM para 6 GB (aliasing en mosaicos `VODKA_RX_ALIAS_TILED=1`, ranuras de malla `VODKA_RX_MESH_SLOTS=16`, topes de streaming `VODKA_RX_STREAM_LARGE_PCT=62` y copia `VODKA_RX_COPY_CAP_PCT=45`, `LARP_HEAP_DIRECT=1` + `LARP_OBJECT_DIRECT=1` con fallback automático si no hay ReBAR).
-  - Corrección del fallo de 0 triángulos en terreno cercano en AMD RDNA1 (`MST_DS_TerrainTransform`) y matemática FP rápida para shaders AMD (`LARP_AMD_FAST_FP=1`).
-- **Launcher oficial mejorado (`vodka-launcher.exe` v1.0.0):**
-  - Mantiene el **100 % de las funciones oficiales de VODKA**: `Jugar`, `Preparar shaders`, `Configuración del PC`, `Ajustes` (Gráficos, Reescalado y FG `2×/3×/4×`, Controles DualSense y Teclado/Ratón, Juego y rutas, Avanzado + 65 opciones experimentales), `Mods`, `Componentes` (con verificación SHA-256), `Consola`, Palette Studio y 12 idiomas.
-  - **4 Perfiles LowSpec en 1 clic** (universales para AMD y NVIDIA): `Equilibrado · 6 GB (Recomendado)`, `Máximo rendimiento`, `Calidad visual (8 GB+)` y `Ultra seguro (4–6 GB)`.
-  - **Botón `Restablecer recomendados` (reseteo total):** revierte absolutamente todos los ajustes gráficos, de reescalado, motor LowSpec y las 65 opciones experimentales a la base recomendada **sin tocar jamás tus partidas, rutas, controles ni mods**.
-  - **Detector de `Resizable BAR / SAM`** integrado en `Configuración del PC` (AMD y NVIDIA).
-  - **`Preparar shaders` sincronizado con `Jugar`** (hereda `LARP_AMD_FAST_FP=1` en AMD) y **Cola de cómputo asíncrono** sin el bloqueo heredado de `LARP_SUBRENDER_WORKERS=8`.
+*(Frente a VODKA NoMesh `0.8.6` base en la misma RX 5600 XT, LowSpec ya sumaba +3 FPS en ciudad densa, −84.6 % barreras `scoped_barriers` en `mesh_emu` y la corrección del terreno/arena negra en AMD RDNA1.)*
+
+### Qué trae `v1.1.0`
+- **Gestión avanzada de VRAM para 4–8 GB** *(backport `VODKA 0.7.2–0.7.7` + `Legacy 0.8.7–0.8.8`)*: bloques iniciales de texturas de 32 MiB en budgets ajustados, techo dinámico `tex_cap` (`2/3` del presupuesto), reciclaje automático de fragmentos en `ownedslab`, mejoras en `sparse`/`pager`/`shadow` y recarga segura del terreno cercano.
+- **Estabilidad y protección anti-crash**: endurecimiento de transiciones de copia/barreras en GPUs Legacy, omisión de preparaciones anidadas (`#3028`) y **diario de recuperación de PSO en AMD** (`#3182`) para evitar bloqueos de arranque en drivers Radeon.
+- **CPU, streaming y audio SIMD**:
+  - **Elisión de root bindings en `mesh_emu`** (~28,930 bindings redundantes ahorrados por frame en RX 5600 XT).
+  - **Caché persistente ZLIB en `dstorage`** (hasta 8 GiB, escritura agrupada de 256 KiB y desalojo fuera del lock) para reducir tirones de carga al conducir rápido.
+  - **Audio acelerado por SIMD**: reverb DSP en AVX2+FMA, IMDCT RTCD en `larp-opus` y decodificador XMA en AVX2/SSE2 (con corrección `#1020`).
+- **Modo Foto en PNG a resolución completa (`#1756`) y corrección no-16:9 (`RDNA #118`)**: al sacar fotos dentro del juego se exportan automáticamente como PNG SDR limpios en `data\screenshots\photo-*.png`.
+- **Controles y Launcher `v1.1.0`**:
+  - Sensibilidad y curvas cuadráticas independientes para **stick izquierdo y stick derecho** (`#2812`, en `Ajustes → Controles` y menú `F10`) + soporte para **botones del ratón intercambiados (zurdos)** (`#1994`).
+  - Detección en vivo de **HAGS** vía WDDM y **versión exacta del controlador por GPU** en `Configuración del PC`.
+  - Mantiene el **100 % de LowSpec `v1.0.0`** (4 perfiles en 1 clic, `Restablecer recomendados` total, detector `Resizable BAR / SAM`, `Preparar shaders` sincronizado con `LARP_AMD_FAST_FP` y todas las pestañas oficiales de VODKA en 12 idiomas).
 
 ---
 
-### Instalación y primeros pasos
+### Cómo actualizar desde `v1.0.0` sin perder tus partidas ni tu caché
 
-1. **Descarga** `vodka-nomesh-lowspec-v1.0.0-win64.zip` (23.2 MB) desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una sola carpeta limpia (ej. `C:\VodkaLowSpec\`).
-2. **Verifica el SHA-256** (ver tabla abajo). Si aparece el aviso azul de **Windows Defender SmartScreen** (*«Windows protegió su PC»*), es normal en ejecutables open-source sin firma comercial de pago: pulsa **Más información → Ejecutar de todas formas** solo después de comprobar que el hash coincide con `SHA256SUMS.txt`.
+> **Importante:** el ZIP de `v1.1.0` **NUNCA** incluye ni sobrescribe tus carpetas **`data/`** (partidas guardadas, fotos del Modo Foto y `settings.ini`), **`cache/`** (shaders y pipelines compilados), **`mods/`**, ni tus archivos **`launcher-config.json`**, **`bindings.ini`** o los runtimes ya descargados (`D3D12/`, `xess/`, `fsr/`, `dittosr/`, `SDL3.dll`).
+> Además, `v1.1.0` mantiene **0 % de invalidación de caché `VSH2`**: **NO necesitas volver a ejecutar `Preparar shaders`**.
+
+#### Paso previo recomendado (respaldo en 5 segundos)
+1. Cierra por completo GTA 6 y `vodka-launcher.exe`.
+2. Por seguridad, haz una copia rápida de tu carpeta **`data\`** (contiene tus partidas en `data\7952987A\saves\`, tus fotos en `data\screenshots\` y `data\settings.ini`).
+
+#### Opción A — Actualizar encima de tu carpeta actual *(Recomendada)*
+1. Abre tu carpeta existente de `Vodka-NoMesh-LowSpec`.
+2. **Borra únicamente la carpeta `shader-replace\`** antigua (para evitar mezclar archivos de versiones anteriores). **No borres `data\`, `cache\`, `mods\`, `launcher-config.json`, `bindings.ini` ni los runtimes.**
+3. Extrae el contenido completo de `vodka-nomesh-lowspec-v1.1.0-win64.zip` dentro de esa misma carpeta y acepta **Reemplazar archivos**.
+4. Abre `vodka-launcher.exe` y pulsa **`Jugar`** directamente. Tu caché de shaders y tus partidas seguirán intactas.
+
+#### Opción B — Instalar en una carpeta nueva conservando tus datos
+1. Extrae `vodka-nomesh-lowspec-v1.1.0-win64.zip` en una carpeta nueva (ej. `C:\VodkaLowSpec-1.1\`).
+2. Copia desde tu carpeta anterior las carpetas **`data\`**, **`cache\`** y **`mods\`**, más los archivos **`launcher-config.json`** y **`bindings.ini`** (también puedes importar partidas desde `Ajustes → Juego y rutas`).
+3. Copia también tus carpetas de runtimes (`D3D12\`, `xess\`, `fsr\`, `SDL3.dll`) o vuelve a pulsar `Instalar recomendados` en la pestaña `Componentes`.
+
+---
+
+### Instalación nueva (primera vez)
+
+1. **Descarga** `vodka-nomesh-lowspec-v1.1.0-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una carpeta limpia (ej. `C:\VodkaLowSpec\`).
+2. **Verifica el `SHA-256`** (ver tabla abajo). Si aparece el aviso azul de **Windows Defender SmartScreen** (*«Windows protegió su PC»*), es normal en ejecutables open-source sin firma comercial de pago: pulsa **Más información → Ejecutar de todas formas** solo tras comprobar que el hash coincide con `SHA256SUMS.txt`.
 3. **Abre `vodka-launcher.exe`** y selecciona la carpeta de tu juego (donde está `game_scarlett_master.exe`). `vodka.exe` se detecta automáticamente.
 4. **Revisa `Configuración del PC`:**
-   - Deja el **Archivo de paginación de Windows** administrado por el sistema (mínimo 20 GB libres en el disco).
-   - Comprueba **Resizable BAR / SAM**: si aparece desactivado, entra a la BIOS de tu placa base y activa **`Above 4G Decoding`** + **`Resizable BAR Support`** (en modo UEFI). En tarjetas de 6 GB VRAM elimina los tirones fuertes de carga.
+   - Deja el **Archivo de paginación de Windows** administrado por el sistema (mínimo 20 GB libres en disco).
+   - Comprueba **Resizable BAR / SAM**: si aparece desactivado, entra a la BIOS y activa **`Above 4G Decoding`** + **`Resizable BAR Support`** (en modo UEFI).
+   - Revisa el estado en vivo de **HAGS** y la **versión de controlador** detectada para tu GPU.
 5. **Ve a `Componentes`** y pulsa **`Instalar recomendados`** (descarga y verifica por SHA-256 `D3D12 Agility SDK`, `SDL3` e `Intel XeSS`).
-6. **Pulsa `Preparar shaders`** (abajo a la derecha) antes de jugar por primera vez:
-   - Escanea los contenedores del juego (~1–2 min) y compila los shaders DXIL locales. **No cierres el launcher aunque tarde varios minutos**; solo es necesario la primera vez (o al cambiar de driver de GPU).
-7. **Elige un perfil LowSpec** (por defecto **`Equilibrado · 6 GB`**) y pulsa **`Jugar`**:
-   - En la **primera entrada al mundo**, el juego compila pipelines D3D12 en segundo plano (puede demorar unos minutos y dar tirones breves al entrar a zonas nuevas). A partir de la segunda sesión la carga es mucho más rápida y fluida.
-   - **Nota sobre Frame Generation (`2× / 3× / 4×`):** viene desactivado por defecto en 6 GB porque el overhead de memoria suele reducir la fluidez nativa; puedes probarlo libremente desde la pantalla `Jugar` y volver atrás en 1 clic con **`Restablecer recomendados`**.
+6. **Pulsa `Preparar shaders`** (solo la primera vez): escanea los contenedores (~1–2 min) y compila la caché local `VSH2` en `cache\`. **No cierres el launcher aunque tarde varios minutos.**
+7. **Elige tu perfil LowSpec** (por defecto **`Equilibrado · 6 GB`**) y pulsa **`Jugar`**:
+   - En la primera entrada al mundo compila pipelines D3D12 en segundo plano; desde la segunda sesión carga mucho más rápido y fluido.
+   - **Nota sobre Frame Generation (`2× / 3× / 4×`):** viene desactivado por defecto en 6 GB porque el overhead de memoria suele reducir la fluidez nativa; puedes probarlo libremente y volver atrás en 1 clic con **`Restablecer recomendados`**.
 
-*(Consulta también el archivo [LEEME-INSTRUCCIONES.txt](LEEME-INSTRUCCIONES.txt) incluido dentro del ZIP.)*
+*(Consulta también [LEEME-INSTRUCCIONES.txt](LEEME-INSTRUCCIONES.txt) incluido dentro del ZIP.)*
 
 ---
 
@@ -61,38 +88,40 @@ Probado y medido a fondo en hardware real de **6 GB VRAM sin Mesh Shaders ni Ray
 Ejecuta en PowerShell dentro de la carpeta donde descargaste o extrajiste los archivos:
 
 ```powershell
-Get-FileHash vodka-nomesh-lowspec-v1.0.0-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
+Get-FileHash vodka-nomesh-lowspec-v1.1.0-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
 ```
 
 | Archivo | SHA-256 |
 | :--- | :--- |
-| `vodka-nomesh-lowspec-v1.0.0-win64.zip` | `49088E499B7BE3D54EBEA04A739A80600D20249AAF3C2FFE9EF46FA3AF1BFE8A` |
-| `vodka-launcher.exe` (`v1.0.0`) | `A8BCDB33EB118DC27D25050E9ACC9FF422C671510529AD8C11B81E814A6DF12C` |
-| `vodka.exe` (`LowSpec Fase 3`) | `04F73944E19868C8B83C0D764AF966130FEB335650E871601A4077FF6A67EBBC` |
+| `vodka-nomesh-lowspec-v1.1.0-win64.zip` | `3EC8DFA2AEB6DC812BD2A57A92CC0918A59E42D3B9B49BDBB39CD3501E1B20B3` |
+| `vodka-launcher.exe` (`v1.1.0`) | `9253C8ED8881F8C31BB8E9F6F6D5082B57BF06DE063F752A2C6BF8F24375DC65` |
+| `vodka.exe` (`LowSpec v1.1.0`) | `88D04D07318B5B7CC45FCF035DB9BF4DCF9E902E4AEEEA7252B064EB46C50384` |
 
-Los mismos hashes se publican en [SHA256SUMS.txt](SHA256SUMS.txt).
+Los mismos hashes (incluido el del archivo `.zip`) se publican en [SHA256SUMS.txt](SHA256SUMS.txt).
 
 ---
 
-## English — Quick Start & Overview
+## English — `v1.1.0` Overview & Safe Upgrade Guide
 
-**VODKA NoMesh LowSpec `v1.0.0`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
+**VODKA NoMesh LowSpec `v1.1.0`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** with selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`), tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
 
-### Key Changes
-- **Zero-visual-loss engine optimizations (`vodka.exe`):**
-  - `VODKA_RX_DEDUP_ARGS_BARRIER=1`: removes 84.6 % of redundant `mesh_emu` args UAV barriers (`1,552 → 243/frame` on RX 5600 XT).
-  - `VODKA_RX_SKIP_DEAD_RT=1` & `VODKA_RX_NO_RT_MINIMAL_BVH=1`: skips no-op RT compute passes and full BVH allocation on non-RT cards (auto-no-op on hardware RT GPUs).
-  - 6 GB VRAM budgeting (`VODKA_RX_ALIAS_TILED=1`, `VODKA_RX_MESH_SLOTS=16`, `VODKA_RX_STREAM_LARGE_PCT=62`, `VODKA_RX_COPY_CAP_PCT=45`) + `LARP_HEAP_DIRECT=1` / `LARP_OBJECT_DIRECT=1` (automatically falls back to copy queue when ReBAR is unavailable).
-  - Fixes missing near-terrain triangles (black sand/ground bug) on AMD RDNA1.
-- **Enhanced official Tauri launcher (`vodka-launcher.exe` v1.0.0):**
-  - Keeps 100 % of official VODKA features (`Play`, `Prepare Shaders`, `PC Setup`, `Settings`, `Controls`/DualSense/M&K, `Mods`, SHA-256 `Runtimes`, `Console`, 12 languages).
-  - Adds **4 universal 1-click LowSpec presets** + **Full Reset to Recommended** (resets every graphics, upscaling, LowSpec engine, and experimental setting without touching saves, paths, keybinds, or mods).
-  - Adds **Resizable BAR / SAM detection** in `PC Setup`, syncs `LARP_AMD_FAST_FP=1` with `Prepare Shaders` on AMD, and fixes `Async Compute Queue` vs `LARP_SUBRENDER_WORKERS`.
+### What's New in `v1.1.0` (Measured on RX 5600 XT 6 GB, 10,000-frame live test vs `v1.0.0`)
+- **+34.6 % 1% Low FPS** (`8.18 → 11.01 FPS`), **−5.35 ms p99** (`64.29 → 58.94 ms`), **−56 % `>100 ms` stutters**, **0.00 % `>200 ms` hitches** in open world (`3000–9999`), **−376 to −468 MB VRAM**, and **−877 to −1,241 MB commit RAM**, with **0 % shader cache invalidation**.
+- **VRAM 4–8 GB & stability**: 32 MiB initial texture blocks, dynamic `tex_cap` (`2/3` budget), `ownedslab` commit budgeting & fragment reclamation, hardened legacy copy/barrier transitions, nested shader-prep guard (`#3028`), and AMD startup PSO crash recovery journal (`#3182`).
+- **CPU, streaming & audio SIMD**: `mesh_emu` root binding elision (~28,930 elided/frame), persistent 8 GiB plain-ZLIB `dstorage` store + 256 KiB batching + off-lock `inflate_cache` eviction, AVX2+FMA DSP reverb, `larp-opus` IMDCT RTCD, and AVX2/SSE2 SIMD XMA decoder (`#1020`).
+- **Photo Mode PNG, controls & launcher**: full-resolution SDR PNG export (`#1756`, saved to `data/screenshots/photo-*.png`), non-16:9 phone photo pitch fix (`RDNA #118`), independent left/right stick sensitivity & quadratic curves (`#2812`), swapped left-handed mouse buttons (`#1994`), live WDDM HAGS check, and per-adapter GPU driver version reporting.
 
-### Quick Setup
-1. Extract `vodka-nomesh-lowspec-v1.0.0-win64.zip` completely (including `shader-replace/`) into one folder and verify `SHA-256` against `SHA256SUMS.txt` (SmartScreen may warn on unsigned open-source `.exe` files).
-2. Run `vodka-launcher.exe`, select your game folder (`game_scarlett_master.exe`), check **PC Setup** (pagefile + BIOS Resizable BAR), and install recommended **Runtimes** (`Agility SDK`, `SDL3`, `Intel XeSS`).
-3. Run **Prepare Shaders** once (takes a few minutes), then click **Play**. Expect initial D3D12 pipeline compilation on your first session; subsequent launches are much faster.
+### How to Upgrade Safely from `v1.0.0` (Without Losing Saves or Shader Cache)
+> The `v1.1.0` ZIP **never** contains or overwrites `data/` (saves, `settings.ini`, screenshots), `cache/` (compiled shaders & pipelines), `mods/`, `launcher-config.json`, `bindings.ini`, or downloaded runtimes (`D3D12/`, `xess/`, `fsr/`, `SDL3.dll`). **You do NOT need to re-run `Prepare Shaders`.**
+
+1. Close GTA 6 and `vodka-launcher.exe`, and optionally make a quick backup copy of your **`data/`** folder (`data\7952987A\saves\`).
+2. **In-place upgrade (Recommended)**: delete **only** the old `shader-replace/` folder, extract `vodka-nomesh-lowspec-v1.1.0-win64.zip` over your existing folder, accept replacing files, and launch `vodka-launcher.exe` → **Play**.
+3. **Fresh-folder upgrade**: extract into a new folder and copy `data/`, `cache/`, `mods/`, `launcher-config.json`, `bindings.ini` (and optionally your runtime folders) from your previous folder, or use the built-in Save Importer in **Settings → Game & Paths**.
+
+### Quick Setup (First-Time Users)
+1. Extract `vodka-nomesh-lowspec-v1.1.0-win64.zip` completely (including `shader-replace/`) into one clean folder and verify `SHA-256` against `SHA256SUMS.txt` (SmartScreen may warn on unsigned open-source `.exe` files).
+2. Run `vodka-launcher.exe`, select your game folder (`game_scarlett_master.exe`), check **PC Setup** (pagefile, BIOS Resizable BAR, live HAGS & driver version), and install recommended **Runtimes** (`Agility SDK`, `SDL3`, `Intel XeSS`).
+3. Run **Prepare Shaders** once, then click **Play**.
 
 ---
 
@@ -119,4 +148,4 @@ cargo build --release
 
 ## Licencia y créditos / License & Credits
 
-Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh (`cgz12345`)**, **LARP** y componentes de terceros.
+Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh / Legacy (`cgz12345`)**, **LARP** y componentes de terceros.

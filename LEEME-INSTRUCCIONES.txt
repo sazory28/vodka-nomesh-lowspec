@@ -1,17 +1,85 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.0.0  (base VODKA NoMesh 0.8.6)
-  Edicion optimizada para GPUs de 6 GB VRAM y tarjetas sin Mesh Shaders
+  VODKA NOMESH LOWSPEC v1.1.0
+  Base: VODKA NoMesh 0.8.6 + backports de VODKA 0.7.2-0.7.7 y Legacy 0.8.7-0.8.8
+  Edicion optimizada para GPUs de 4-8 GB VRAM y tarjetas sin Mesh Shaders
   Compatible con AMD Radeon RX (5500/5600/5700...) y NVIDIA GTX/RTX (1060/1660/2060...)
   Repositorio oficial: https://github.com/sazory28/vodka-nomesh-lowspec
 ========================================================================
 
 IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
 ------------------------------------------------------
-- Incluye: vodka-launcher.exe, vodka.exe (motor optimizado LowSpec),
+- Incluye: vodka-launcher.exe (v1.1.0), vodka.exe (motor LowSpec v1.1.0),
   la carpeta shader-replace/ (278 archivos verificados), licencias y
   sumas de verificacion SHA-256.
-- NO incluye el juego (game_scarlett_master.exe), partidas guardadas ni
-  cache de shaders. Debes tener tu propia copia del juego en tu PC.
+- NO incluye el juego (game_scarlett_master.exe), partidas guardadas
+  (data\), cache de shaders (cache\), mods (mods\), controles
+  (bindings.ini) ni ajustes del launcher (launcher-config.json).
+  Debes tener tu propia copia del juego en tu PC.
+
+
+COMO ACTUALIZAR DESDE v1.0.0 SIN PERDER TUS PARTIDAS NI TU CACHE
+----------------------------------------------------------------
+Si ya tenias VODKA NoMesh LowSpec v1.0.0 instalado, actualizar a v1.1.0
+es completamente seguro y NO borra tus partidas, ajustes, fotos, mods ni
+tu cache de shaders:
+
+  PASO 0 — CIERRA TODO Y HAZ UN RESPALDO RAPIDO (RECOMENDADO)
+    1. Cierra por completo GTA 6 y vodka-launcher.exe.
+    2. Como precaucion, copia tu carpeta "data\" en otro lugar (por
+       ejemplo en el Escritorio). Ahi se guardan tus partidas
+       (data\7952987A\saves\), fotos (data\screenshots\) y ajustes
+       (data\settings.ini).
+
+  OPCION A — ACTUALIZAR ENCIMA DE TU CARPETA ACTUAL (RECOMENDADA)
+    El ZIP de v1.1.0 NUNCA contiene ni sobrescribe:
+      - data\               (tus partidas, settings.ini y fotos PNG)
+      - cache\              (tu cache de shaders y pipelines ya compilados)
+      - mods\               (tus mods instalados)
+      - launcher-config.json y bindings.ini (tu configuracion y controles)
+      - D3D12\, xess\, fsr\, dittosr\, SDL3.dll (tus runtimes descargados)
+
+    Pasos:
+    1. Abre tu carpeta actual de Vodka-NoMesh-LowSpec.
+    2. Borra UNICAMENTE la carpeta "shader-replace\" antigua (para evitar
+       mezclar archivos de versiones viejas). NO borres ninguna otra carpeta.
+    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.1.0-win64.zip
+       dentro de esa misma carpeta y acepta "Reemplazar archivos".
+    4. Abre vodka-launcher.exe y pulsa "Jugar" directamente.
+       - NO necesitas volver a ejecutar "Preparar shaders": v1.1.0 tiene
+         0 % de invalidacion de cache VSH2 respecto a v1.0.0 y reutiliza
+         todos tus shaders traducidos.
+
+  OPCION B — INSTALACION LIMPIA EN CARPETA NUEVA CONSERVANDO TODO
+    1. Extrae vodka-nomesh-lowspec-v1.1.0-win64.zip en una carpeta nueva
+       (por ejemplo C:\VodkaLowSpec-1.1\).
+    2. Copia desde tu carpeta anterior:
+       - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, SDL3.dll
+         si no quieres volver a descargarlos en "Componentes").
+       - Archivos: launcher-config.json y bindings.ini.
+       (Tambien puedes usar el importador integrado en Ajustes -> Juego y
+       rutas para traer partidas desde otra carpeta.)
+    3. Abre vodka-launcher.exe, verifica que la ruta del juego este lista
+       y pulsa "Jugar".
+
+
+NOVEDADES PRINCIPALES DE v1.1.0
+-------------------------------
+- Menos VRAM y RAM en tarjetas de 4-8 GB (-376 a -468 MB VRAM y hasta
+  -1,241 MB RAM medidos en RX 5600 XT 6 GB) gracias al techo dinamico de
+  texturas, bloques iniciales de 32 MiB y reciclaje automatico de slabs.
+- Mas estabilidad y menos tirones (+34.6 % en 1 % low y -56 % tirones
+  >100 ms): elision de ~28,930 root bindings/frame en mesh_emu, cache
+  persistente ZLIB de dstorage (8 GiB), audio SIMD (AVX2/SSE2 en XMA,
+  DSP reverb y Opus), diario anti-crash de PSO en AMD y guardas legacy.
+- Modo Foto en PNG a resolucion completa: al tomar una foto dentro del
+  juego (camara del telefono / Modo Foto), se exporta automaticamente un
+  PNG SDR limpio en "data\screenshots\photo-*.png". Corrige ademas el
+  formato en pantallas no-16:9.
+- Controles mejorados: sensibilidad y curvas independientes para stick
+  izquierdo y derecho (Ajustes -> Controles y menu F10) + soporte para
+  botones del raton intercambiados (zurdos).
+- Configuracion del PC mejorada: deteccion real en vivo de HAGS (WDDM)
+  y visualizacion de la version exacta del controlador por GPU.
 
 
 SEGURIDAD: AVISO DE WINDOWS SMARTSCREEN Y VERIFICACION SHA-256
@@ -20,24 +88,24 @@ Al ser un proyecto de codigo abierto (GPLv3) compilado sin un certificado
 comercial de pago, Windows Defender SmartScreen puede mostrar la pantalla
 azul "Windows protegio su PC" la primera vez que abres vodka-launcher.exe.
 
-1. Antes de ejecutar nada, puedes comprobar que los archivos no fueron
-   alterados abriendo PowerShell en esta carpeta y ejecutando:
+1. Antes de ejecutar nada, comprueba que los archivos no fueron alterados
+   abriendo PowerShell en esta carpeta y ejecutando:
 
      Get-FileHash vodka-launcher.exe, vodka.exe -Algorithm SHA256
 
    Compara el resultado con el archivo SHA256SUMS.txt publicado en:
    https://github.com/sazory28/vodka-nomesh-lowspec/releases
 
-2. Si coincide al 100%, en la ventana de SmartScreen pulsa:
+2. Si coincide al 100 %, en la ventana de SmartScreen pulsa:
    "Mas informacion" -> "Ejecutar de todas formas".
 
 
-GUIA PASO A PASO PARA EJECUTAR EL PORT
---------------------------------------
+GUIA PASO A PASO PARA INSTALACION NUEVA (PRIMERA VEZ)
+-----------------------------------------------------
 
 PASO 1 — EXTRAE TODO EN UNA SOLA CARPETA
   Extrae el contenido COMPLETO del ZIP (incluyendo la carpeta
-  shader-replace/) en una carpeta limpia (por ejemplo C:\VodkaLowSpec\).
+  shader-replace\) en una carpeta limpia (por ejemplo C:\VodkaLowSpec\).
   NO saques solo los .exe ni mezcles shader-replace con otros forks.
 
 PASO 2 — ABRE vodka-launcher.exe Y ELIGE LA CARPETA DEL JUEGO
@@ -55,6 +123,8 @@ PASO 3 — REVISA "CONFIGURACION DEL PC" (MUY RECOMENDADO)
     salto enorme en estabilidad y reduce tirones en tarjetas de 6 GB VRAM.
     (Consulta el manual de tu placa base; en muchos equipos requiere modo
     UEFI sin CSM.)
+  - HAGS (Programacion de GPU acelerada por hardware) y version de driver:
+    v1.1.0 consulta el estado real del controlador WDDM directamente.
   - GPU de alto rendimiento (si tu PC tiene graficos integrados + dedicada).
 
 PASO 4 — INSTALA LOS COMPONENTES VERIFICADOS ("COMPONENTES")
@@ -67,14 +137,16 @@ PASO 4 — INSTALA LOS COMPONENTES VERIFICADOS ("COMPONENTES")
   (Si usas NVIDIA RTX, tambien puedes instalar DLSS desde esa misma pestana.)
 
 PASO 5 — PREPARA LOS SHADERS ANTES DE JUGAR ("PREPARAR SHADERS")
-  MUY IMPORTANTE: antes de pulsar "Jugar" por primera vez, pulsa el boton
-  "Preparar shaders" en la esquina inferior derecha.
+  MUY IMPORTANTE (solo en instalacion nueva): antes de pulsar "Jugar" por
+  primera vez, pulsa el boton "Preparar shaders" en la esquina inferior
+  derecha.
   - Que hace: escanea los archivos del juego, traduce los shaders a DXIL y
     construye la cache local en la carpeta cache\.
   - Cuanto tarda: el escaneo inicial tarda 1-2 minutos y la traduccion
     completa varios minutos segun tu CPU. NO lo cierres si parece lento:
     puedes ver el progreso en tiempo real en la pantalla de Inicio o Consola.
   - Solo se hace una vez (o tras actualizar el controlador de video).
+    Si vienes de v1.0.0, NO hace falta repetir este paso.
 
 PASO 6 — ELIGE TU PERFIL LOWSPEC Y PULSA "JUGAR"
   En la pantalla "Jugar" tienes 4 perfiles en 1 clic (todos universales
@@ -82,13 +154,13 @@ PASO 6 — ELIGE TU PERFIL LOWSPEC Y PULSA "JUGAR"
 
   1. Equilibrado · 6 GB (RECOMENDADO)
      Base ganadora probada en RX 5600 XT 6 GB: 1664x936, XeSS Calidad
-     (1104x624), FG desactivado, texturas -1, distancia 80%, multitud/
-     trafico 65% + todas las optimizaciones LowSpec sin perdida visual.
-     (21-29 FPS reales en ciudad y carretera, 0% tirones >200 ms con ReBAR.)
+     (1104x624), FG desactivado, texturas -1, distancia 80 %, multitud/
+     trafico 65 % + todas las optimizaciones LowSpec sin perdida visual.
+     (23-29 FPS reales en mundo abierto, 0 % tirones >200 ms con ReBAR.)
 
   2. Maximo rendimiento
      Cambia a escala rapida (FSR Equilibrado) y baja ligeramente multitud y
-     trafico (50%) para rascar FPS nativos extra en GTX 1060 / 1650 /
+     trafico (50 %) para rascar FPS nativos extra en GTX 1060 / 1650 /
      RX 5500-5600 XT.
 
   3. Calidad visual (8 GB+)
@@ -128,8 +200,11 @@ SOLUCION RAPIDA DE PROBLEMAS
 - Pantalla de carga infinita o falta de VRAM:
   Prueba el perfil "Ultra seguro (4-6 GB)" o activa Resizable BAR en BIOS.
   Cierra navegadores, Discord overlay y MSI Afterburner/RTSS mientras juegas.
+- Donde se guardan las fotos del Modo Foto:
+  En la subcarpeta "data\screenshots\" (archivos photo-*.png en SDR a
+  resolucion completa).
 - Si el juego falla (0x887A0006 / crash):
   Activa "Detalles de fallos de la GPU" en Ajustes -> Avanzado, reproduce
   el fallo y revisa los logs en Consola -> "Abrir carpeta de registros".
-- Creditos: basado en VODKA (skuza), VODKA NoMesh (cgz12345) y LARP.
-  Licencia GNU GPLv3 (ver LICENSE y THIRD-PARTY-NOTICES.md).
+- Creditos: basado en VODKA (skuza), VODKA NoMesh / Legacy (cgz12345) y
+  LARP. Licencia GNU GPLv3 (ver LICENSE y THIRD-PARTY-NOTICES.md).

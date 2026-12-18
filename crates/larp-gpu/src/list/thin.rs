@@ -706,6 +706,7 @@ impl Recording {
             inner.progress_waiters += 1;
         }
         self.waiters.fetch_add(1, AcqRel);
+        let _noted = crate::stall::doing(crate::stall::Doing::ThinWait, 0);
         let (mut inner, result) = self.moved.wait_timeout(inner, timeout).unwrap_or_else(|e| e.into_inner());
         self.waiters.fetch_sub(1, Release);
         if !whole {

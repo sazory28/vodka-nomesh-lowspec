@@ -2,58 +2,160 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AdditionalAdapter {
+    pub gpu: String,
+    pub vram_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub gpu: Option<String>,
     pub vendor_id: Option<u32>,
     vram_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_adapters: Vec<AdditionalAdapter>,
     logical_cores: usize,
     os: String,
+}
+
+#[cfg(windows)]
+pub(crate) struct Adapter {
+    pub(crate) luid: windows::Win32::Foundation::LUID,
+    pub gpu: String,
+    pub vendor: u32,
+    pub vram: usize,
+    pub umd: Option<u64>,
+}
+
+/// NVIDIA's version from the user-mode driver version `a.b.c.d` (e.g.
+/// 32.0.15.7216 → 572.16): the last digit of `c` and the four of `d`.
+pub(crate) fn nvidia_version(umd: u64) -> Option<(u32, u32)> {
+    let c = ((umd >> 16) & 0xffff) as u32;
+    let d = (umd & 0xffff) as u32;
+    // Only decode a complete version whose suffix fits the five-digit scheme.
+    if umd >> 48 == 0 || c % 10 == 0 || d > 9999 {
+        return None;
+    }
+    let joined = (c % 10) * 10000 + d;
+    Some((joined / 100, joined % 100))
+}
+
+#[cfg(windows)]
+// Keep setup, launch and diagnostics in the same DXGI preference order.
+pub(crate) fn adapters() -> Vec<Adapter> {
+    use windows::{
+        Win32::Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
+        },
+        core::Interface,
+    };
+
+    // SAFETY: DXGI owns the adapter handles and fills the descriptor and UMD version.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return Vec::new();
+        };
+        let preferred = factory.cast::<IDXGIFactory6>().ok();
+        (0..)
+            .map_while(|index| {
+                match &preferred {
+                    Some(f) => f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                        index,
+                        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                    ),
+                    None => factory.EnumAdapters1(index),
+                }
+                .ok()
+            })
+            .filter_map(|device| {
+                let desc = device.GetDesc1().ok()?;
+                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                    || (desc.DedicatedVideoMemory == 0
+                        && !matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086))
+                {
+                    return None;
+                }
+                // Never borrow another card's version when this query fails.
+                let umd = device
+                    .CheckInterfaceSupport(&IDXGIDevice::IID)
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .map(|v| v as u64);
+                Some(Adapter {
+                    luid: desc.AdapterLuid,
+                    gpu: String::from_utf16_lossy(&desc.Description)
+                        .trim_end_matches('\0')
+                        .to_owned(),
+                    vendor: desc.VendorId,
+                    vram: desc.DedicatedVideoMemory,
+                    umd,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
+    let mut cards = adapters.into_iter();
+    let primary = cards.next();
+    let (driver, driver_version) = primary.as_ref().map(driver_versions).unwrap_or_default();
+    let additional_adapters = cards
+        .map(|card| AdditionalAdapter {
+            driver_version: driver_versions(&card).1,
+            gpu: card.gpu,
+            vram_bytes: card.vram,
+        })
+        .collect();
+    Hardware {
+        gpu: primary.as_ref().map(|card| card.gpu.clone()),
+        vendor_id: primary.as_ref().map(|card| card.vendor),
+        vram_bytes: primary.as_ref().map(|card| card.vram),
+        driver,
+        driver_version,
+        additional_adapters,
+        logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
+        os,
+    }
+}
+
+// Preserve the legacy driver label alongside the full version for triage.
+#[cfg(windows)]
+fn driver_versions(card: &Adapter) -> (Option<String>, Option<String>) {
+    let Some(version) = card.umd.filter(|v| *v != 0) else {
+        return (None, None);
+    };
+    let [a, b, c, d] = [48, 32, 16, 0].map(|shift| (version >> shift) & 0xffffu64);
+    let raw = format!("{a}.{b}.{c}.{d}");
+    if card.vendor == 0x10de
+        && let Some((major, minor)) = nvidia_version(version)
+    {
+        let label = format!("{major}.{minor:02}");
+        return (Some(label.clone()), Some(format!("{raw} (NVIDIA {label})")));
+    }
+    (Some(format!("UMD {raw}")), Some(raw))
 }
 
 #[cfg(windows)]
 pub fn detect() -> Hardware {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
-        Win32::{
-            Graphics::Dxgi::{
-                CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
-                DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
-            },
-            System::SystemInformation::OSVERSIONINFOW,
-        },
-        core::Interface,
+        Win32::System::SystemInformation::OSVERSIONINFOW,
     };
 
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
-    // DXGI fills the adapter descriptor and ntdll fills the sized version structure.
-    let adapter = unsafe {
-        CreateDXGIFactory1::<IDXGIFactory1>()
-            .ok()
-            .and_then(|factory| {
-                let preferred = factory.cast::<IDXGIFactory6>().ok();
-                (0..)
-                    .map_while(|index| {
-                        preferred
-                            .as_ref()
-                            .map_or_else(
-                                || factory.EnumAdapters1(index),
-                                |factory| {
-                                    factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-                                        index,
-                                        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                    )
-                                },
-                            )
-                            .ok()
-                    })
-                    .filter_map(|adapter| adapter.GetDesc1().ok())
-                    .find(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
-                        && (desc.DedicatedVideoMemory > 0 || matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086)))
-            })
-    };
+    // SAFETY: ntdll fills the sized version structure.
     let os = if unsafe { RtlGetVersion(&mut version) }.is_ok() {
         let name = if version.dwBuildNumber >= 22000 {
             "Windows 11"
@@ -67,17 +169,7 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
-    Hardware {
-        gpu: adapter.as_ref().map(|desc| {
-            String::from_utf16_lossy(&desc.Description)
-                .trim_end_matches('\0')
-                .to_owned()
-        }),
-        vendor_id: adapter.as_ref().map(|desc| desc.VendorId),
-        vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
-        logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
-        os,
-    }
+    describe(adapters(), os)
 }
 
 #[cfg(not(windows))]
@@ -86,7 +178,81 @@ pub fn detect() -> Hardware {
         gpu: None,
         vendor_id: None,
         vram_bytes: None,
+        driver: None,
+        driver_version: None,
+        additional_adapters: Vec::new(),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn card(vendor: u32, umd: Option<u64>) -> Adapter {
+        Adapter {
+            luid: Default::default(),
+            gpu: format!("GPU {vendor:x}"),
+            vendor,
+            vram: 8 << 30,
+            umd,
+        }
+    }
+
+    #[test]
+    fn nvidia_keeps_the_umd_and_pads_the_release_number() {
+        for (c, d, expected) in [
+            (15, 7242, "572.42"),
+            (15, 7205, "572.05"),
+            (16, 7, "600.07"),
+            (16, 0, "600.00"),
+        ] {
+            let umd = (32u64 << 48) | (c << 16) | d;
+            let (label, full) = driver_versions(&card(0x10de, Some(umd)));
+            assert_eq!(label.as_deref(), Some(expected));
+            assert_eq!(full.unwrap(), format!("32.0.{c}.{d} (NVIDIA {expected})"));
+        }
+    }
+
+    #[test]
+    fn other_vendors_and_nonstandard_nvidia_versions_keep_only_the_raw_version() {
+        for (vendor, c, d) in [
+            (0x1002, 21001, 9024),
+            (0x8086, 101, 6559),
+            (0xffff, 15, 7242),
+            (0x10de, 15, 10000),
+            (0x10de, 0, 42),
+            (0x10de, 10, 0),
+        ] {
+            let umd = (32u64 << 48) | (1 << 32) | (c << 16) | d;
+            let (label, full) = driver_versions(&card(vendor, Some(umd)));
+            assert_eq!(full.unwrap(), format!("32.1.{c}.{d}"));
+            assert_eq!(label.unwrap(), format!("UMD 32.1.{c}.{d}"));
+        }
+    }
+
+    #[test]
+    fn unavailable_versions_stay_with_their_own_adapter() {
+        let hw = describe(
+            vec![
+                card(0x1002, None),
+                card(0x10de, Some((32u64 << 48) | (15 << 16) | 7242)),
+                card(0x8086, Some(0)),
+            ],
+            "Windows".into(),
+        );
+        assert_eq!(hw.vendor_id, Some(0x1002));
+        assert_eq!(hw.gpu.as_deref(), Some("GPU 1002"));
+        assert!(hw.driver.is_none() && hw.driver_version.is_none());
+        assert_eq!(hw.additional_adapters.len(), 2);
+        assert_eq!(hw.additional_adapters[0].gpu, "GPU 10de");
+        assert_eq!(
+            hw.additional_adapters[0].driver_version.as_deref(),
+            Some("32.0.15.7242 (NVIDIA 572.42)")
+        );
+        assert!(hw.additional_adapters[1].driver_version.is_none());
+        let empty = describe(vec![], "Windows".into());
+        assert!(empty.gpu.is_none() && empty.driver_version.is_none());
     }
 }

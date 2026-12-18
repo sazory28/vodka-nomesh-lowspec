@@ -22,6 +22,7 @@ import {
   friendlyDescriptions,
   gameTabLaunchFields,
   dualsenseFields,
+  stickFields,
   gameTabPathKeys,
   graphicsTabFields,
   fovSlider, fovSetting,
@@ -1649,8 +1650,12 @@ function renderFactsBarInner(): string {
       ? t('{0}/{1} runtimes verified', verifiedCount, totalCount)
       : pending.some(p => p.mismatched.length) ? t('Repair required') : t('Missing runtimes: {0}', totalCount - verifiedCount)
 
+  const gpuTooltip = hardware?.driverVersion
+    ? `${hardware?.gpu ?? ''} · ${hardware.driverVersion}`
+    : (hardware?.gpu ?? '')
+
   return `
-    <span class="fact-item" title="${esc(hardware?.gpu ?? '')}">
+    <span class="fact-item" title="${esc(gpuTooltip)}">
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
@@ -2511,7 +2516,7 @@ function renderKeybindsTab(): string {
 
     <div class="adv-section">
       <h3 class="adv-section-title">${tx('DualSense Controller')}</h3>
-      <div class="flat-rows">${dualsenseFields.map(renderFieldByKey).join('')}</div>
+      <div class="flat-rows">${[...dualsenseFields, ...stickFields].map(renderFieldByKey).join('')}</div>
     </div>
 
     <div class="adv-section">
@@ -2672,7 +2677,7 @@ function drawSettingsTabContent(): void {
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-label">${tx('VODKA version')}</span>
-            <p class="setting-desc"><bdi dir="ltr">v${esc(boot.appVersion)} · VODKA NoMesh 0.8.6</bdi></p>
+            <p class="setting-desc"><bdi dir="ltr">v${esc(boot.appVersion)} · VODKA NoMesh 0.8.6 + 0.7.7/0.8.8</bdi></p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm" data-action="previous-versions">
@@ -5143,7 +5148,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('LowSpec releases')}">
-              <span class="rail-update-ver">v1.0.0</span>
+              <span class="rail-update-ver">v1.1.0</span>
               <span class="rail-update-label">${tx('LowSpec releases')}</span>
             </button>
           </div>

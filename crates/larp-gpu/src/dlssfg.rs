@@ -1229,6 +1229,10 @@ fn frame_generation_backpressure_waits_only_at_capacity() {
 
 impl Presenting {
     fn wait_value(&self, target: u64) {
+        if self.completed() >= target {
+            return;
+        }
+        let _noted = crate::stall::doing(crate::stall::Doing::FrameGenWait, target);
         let until = Instant::now() + Duration::from_secs(10);
         while self.completed() < target {
             if Instant::now() >= until {

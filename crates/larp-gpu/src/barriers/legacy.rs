@@ -126,12 +126,17 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, globals: &[Global], textu
 #[derive(Default)]
 pub(crate) struct Buffers {
     states: HashMap<usize, (ID3D12Resource, Option<D3D12_RESOURCE_STATES>)>,
+    compute: Option<bool>,
 }
 
-fn buffer_state(who: Who) -> D3D12_RESOURCE_STATES {
+fn buffer_state(who: Who, compute: bool) -> D3D12_RESOURCE_STATES {
     match who {
         Who::RootUav | Who::TableUav => D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         Who::CopyDest => D3D12_RESOURCE_STATE_COPY_DEST,
+        _ if compute => D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+            | D3D12_RESOURCE_STATE_COPY_SOURCE,
         _ => D3D12_RESOURCE_STATE_GENERIC_READ,
     }
 }
@@ -139,6 +144,7 @@ fn buffer_state(who: Who) -> D3D12_RESOURCE_STATES {
 impl Buffers {
     pub(crate) fn clear(&mut self) {
         self.states.clear();
+        self.compute = None;
     }
 
     pub(crate) fn use_buffer(&mut self, list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource, who: Who) -> bool {
@@ -151,7 +157,8 @@ impl Buffers {
             (buffer.clone(), track.then_some(D3D12_RESOURCE_STATE_COMMON))
         });
         let Some(old) = *stored else { return false };
-        let next = buffer_state(who);
+        let compute = *self.compute.get_or_insert_with(|| unsafe { list.GetType() } == D3D12_COMMAND_LIST_TYPE_COMPUTE);
+        let next = buffer_state(who, compute);
         if old != next {
             unsafe { list.ResourceBarrier(&[crate::host::transition(buffer, old, next)]); }
             *stored = Some(next);
@@ -220,6 +227,13 @@ mod tests {
             let mut tracked = Buffers::default();
             tracked.use_buffer(&list, &card, Who::CopyDest);
             list.CopyBufferRegion(&card, 0, &upload, 0, 256);
+            let scratch = make(&card_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+            tracked.use_buffer(&list, &card, Who::CopySource);
+            tracked.use_buffer(&list, &scratch, Who::CopyDest);
+            list.CopyBufferRegion(&scratch, 0, &card, 0, 256);
+            tracked.use_buffer(&list, &scratch, Who::CopySource);
+            tracked.use_buffer(&list, &card, Who::CopyDest);
+            list.CopyBufferRegion(&card, 0, &scratch, 0, 256);
             tracked.use_buffer(&list, &card, Who::CopySource);
             list.CopyBufferRegion(&back, 0, &card, 0, 256);
             tracked.finish(&list);
@@ -283,8 +297,19 @@ mod tests {
         assert_eq!(subresources([u32::MAX, 0, 0, 0, 0, 0], [4, 3, 2]), [u32::MAX]);
         assert_eq!(subresources([1, 2, 1, 2, 1, 1], [4, 3, 2]), [17, 18, 21, 22]);
         assert!(subresources([24, 0, 0, 0, 0, 0], [4, 3, 2]).is_empty());
-        assert_eq!(buffer_state(Who::RootUav), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        assert_eq!(buffer_state(Who::CopyDest), D3D12_RESOURCE_STATE_COPY_DEST);
-        assert_eq!(buffer_state(Who::Indirect), D3D12_RESOURCE_STATE_GENERIC_READ);
+        assert_eq!(buffer_state(Who::RootUav, false), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        assert_eq!(buffer_state(Who::CopyDest, false), D3D12_RESOURCE_STATE_COPY_DEST);
+        assert_eq!(buffer_state(Who::Indirect, false), D3D12_RESOURCE_STATE_GENERIC_READ);
     }
+}
+
+#[test]
+fn compat_legacy_compute_buffer_read_states_are_legal() {
+    let read = buffer_state(Who::Indirect, true);
+    assert_eq!(read, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+        | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+        | D3D12_RESOURCE_STATE_COPY_SOURCE);
+    assert_eq!(buffer_state(Who::RootUav, true), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    assert_eq!(buffer_state(Who::CopyDest, true), D3D12_RESOURCE_STATE_COPY_DEST);
 }

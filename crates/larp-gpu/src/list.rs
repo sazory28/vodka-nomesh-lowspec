@@ -1290,7 +1290,8 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     // SAFETY: an open list; the ranges lie in the live buffers (checked
     // above), which the list keeps.
     unsafe {
-        if std::sync::Arc::ptr_eq(&from, &to) {
+        use windows::core::Interface;
+        if from.buffer.as_raw() == to.buffer.as_raw() {
             // One buffer: through one of the list's own.
             use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE};
             let Some(through) = host.uav_buffer(crate::hostmem::Pool::Bind, len) else {
@@ -1298,17 +1299,24 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
                 return true;
             };
             list.legacy_buffer_use(&from.buffer, crate::askwhy::Who::CopySource);
+            list.legacy_buffer_use(&through, crate::askwhy::Who::CopyDest);
             list.list.CopyBufferRegion(&through, 0, &from.buffer, at, len);
-            list.list.ResourceBarrier(&[crate::host::transition(
-                &through,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
+            if crate::barriers::legacy::enabled() {
+                list.legacy_buffer_use(&through, crate::askwhy::Who::CopySource);
+            } else {
+                list.list.ResourceBarrier(&[crate::host::transition(
+                    &through,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+            }
             crate::barriers::wait(list, crate::barriers::Wait::CopyBetween);
             list.legacy_buffer_use(&to.buffer, crate::askwhy::Who::CopyDest);
             list.list.CopyBufferRegion(&to.buffer, into, &through, 0, len);
             list.keep(&through);
         } else {
+            list.legacy_buffer_use(&from.buffer, crate::askwhy::Who::CopySource);
+            list.legacy_buffer_use(&to.buffer, crate::askwhy::Who::CopyDest);
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
@@ -1845,6 +1853,35 @@ extern "system" fn copy_texture_region_x(
     copy_texture_region(this, dst, x, y, z, src, source_box);
 }
 
+fn resolve_extent(width: u64, height: u32, shape: [u32; 3], sub: u32) -> Option<[u32; 2]> {
+    let [mips, slices, planes] = shape;
+    if width == 0 || height == 0 || mips == 0 || sub >= mips.checked_mul(slices)?.checked_mul(planes)? {
+        return None;
+    }
+    let level = sub % mips;
+    let width = u32::try_from(width.checked_shr(level).unwrap_or(0).max(1)).ok()?;
+    let height = height.checked_shr(level).unwrap_or(0).max(1);
+    (width <= i32::MAX as u32 && height <= i32::MAX as u32).then_some([width, height])
+}
+
+fn resolve_samples(dst: u32, src: u32) -> bool {
+    dst == 1 && src > 1
+}
+
+#[test]
+fn compat_resolve_uses_actual_mip_and_rejects_invalid_subresources() {
+    assert_eq!(resolve_extent(1024, 512, [5, 3, 1], 0), Some([1024, 512]));
+    assert_eq!(resolve_extent(1024, 512, [5, 3, 1], 7), Some([256, 128]));
+    assert_eq!(resolve_extent(1024, 512, [5, 3, 1], 14), Some([64, 32]));
+    assert_eq!(resolve_extent(1024, 512, [5, 3, 1], 15), None);
+    assert_eq!(resolve_extent(1, 1, [0, 3, 1], 0), None);
+    assert_eq!(resolve_extent(1, 1, [2, 1, 1], 1), Some([1, 1]));
+    assert_eq!(resolve_extent(u64::MAX, 1, [1, 1, 1], 0), None);
+    assert!(resolve_samples(1, 4));
+    assert!(!resolve_samples(1, 1));
+    assert!(!resolve_samples(4, 4));
+}
+
 extern "system" fn resolve(
     this: This,
     dst: This,
@@ -1856,13 +1893,13 @@ extern "system" fn resolve(
     let _zone = larp_tracy::zone_fine!("list: resolve");
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
-            crate::resource::host_resource(dst),
-            crate::resource::host_resource(src),
+            crate::resource::host_copy(dst),
+            crate::resource::host_copy(src),
         )
     {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Direct3D12::{
-            D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
         };
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
         use windows::core::Interface;
@@ -1871,39 +1908,57 @@ extern "system" fn resolve(
         if unlike(dst, src) {
             return;
         }
+        let (a, b) = unsafe { (to.texture.GetDesc(), from.texture.GetDesc()) };
+        let extents = resolve_extent(a.Width, a.Height, to.shape(), dst_sub)
+            .zip(resolve_extent(b.Width, b.Height, from.shape(), src_sub));
+        let Some((to_extent, from_extent)) = extents.filter(|_| {
+            a.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && b.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                && resolve_samples(a.SampleDesc.Count, b.SampleDesc.Count)
+                && to.texture.as_raw() != from.texture.as_raw()
+        }) else {
+            static WARNED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if WARNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+                tracing::warn!(?dst, ?src, dst_sub, src_sub,
+                    dst_samples = a.SampleDesc.Count, src_samples = b.SampleDesc.Count,
+                    dst_shape = ?to.shape(), src_shape = ?from.shape(),
+                    "resolve: invalid host resolve omitted");
+            }
+            return;
+        };
+        let list1 = if to_extent != from_extent {
+            match list.list.cast::<ID3D12GraphicsCommandList1>() {
+                Ok(list1) => Some(list1),
+                Err(e) => {
+                    tracing::warn!(%e, "resolve: host cannot resolve a clipped region");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
         uses(list, dst, RESOLVE_DEST);
         uses(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
         #[cfg(feature = "diagnostics")]
-        list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
+        list.note_op(|| format!("resolve {src:?} to {dst:?} format {format:?}"));
         list.note_gpu_work();
         list.bump_indirect_epoch();
-        // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
-            let (a, b) = (to.GetDesc(), from.GetDesc());
-            let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
-            if (a.Width, a.Height) == (b.Width, b.Height) {
-                list.list
-                    .ResolveSubresource(to, dst_sub, from, src_sub, format);
-            } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
-                // The console clips a larger source to the destination.
+            if let Some(list1) = list1 {
                 let rect = RECT {
                     left: 0,
                     top: 0,
-                    right: a.Width.min(b.Width) as i32,
-                    bottom: a.Height.min(b.Height) as i32,
+                    right: to_extent[0].min(from_extent[0]) as i32,
+                    bottom: to_extent[1].min(from_extent[1]) as i32,
                 };
                 list1.ResolveSubresourceRegion(
-                    to,
-                    dst_sub,
-                    0,
-                    0,
-                    from,
-                    src_sub,
-                    Some(&rect),
-                    format,
-                    D3D12_RESOLVE_MODE_AVERAGE,
+                    &to.texture, dst_sub, 0, 0, &from.texture, src_sub,
+                    Some(&rect), format, D3D12_RESOLVE_MODE_AVERAGE,
                 );
+            } else {
+                list.list.ResolveSubresource(&to.texture, dst_sub, &from.texture, src_sub, format);
             }
         }
     }

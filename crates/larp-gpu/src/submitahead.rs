@@ -228,15 +228,28 @@ fn run(work: Work) {
     }
 }
 
+fn compat_submit_priority(logical: usize) -> i32 {
+    if logical <= 8 { 0 } else { 2 }
+}
+
+#[test]
+fn compat_submit_priority_avoids_starving_small_cpus() {
+    assert_eq!(compat_submit_priority(4), 0);
+    assert_eq!(compat_submit_priority(6), 0);
+    assert_eq!(compat_submit_priority(8), 0);
+    assert_eq!(compat_submit_priority(12), 2);
+}
+
 /// Worker loop for `larp-submit-ahead`: executes queued calls in strict FIFO order.
 fn worker() {
     WORKER.set(true);
     crate::host::frame_thread();
-    // Match the title's submit thread priority so queued submissions are not delayed behind bulk workers.
-    // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
+    let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let priority = compat_submit_priority(logical);
     unsafe {
         use windows::Win32::System::Threading::*;
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let level = if priority == 0 { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_HIGHEST };
+        let _ = SetThreadPriority(GetCurrentThread(), level);
     }
     loop {
         let (work, at) = {

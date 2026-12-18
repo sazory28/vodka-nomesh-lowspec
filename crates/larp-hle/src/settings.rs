@@ -271,7 +271,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::HdrPeakNits => text.trim().parse::<f64>().ok().filter(|v| (200.0..=10000.0).contains(v)),
         Target::Fov(_) => text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (30.0..=160.0).contains(v)),
 
-        Target::FirstPersonFov => None,
+        Target::FirstPersonFov
+        | Target::StickSensitivity(_)
+        | Target::StickCurve(_) => None,
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::PanelScale => parse_panel_scale_env(&text),
@@ -304,6 +306,7 @@ fn nits_value(text: &str, least: f64, most: f64) -> Option<f64> {
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(target: Target, value: Option<f64>) {
+    use crate::modules::gameinput::sticks;
     use larp_gpu::reflex::{self, Mode};
     match target {
         Target::Reflex => reflex::set(match value {
@@ -347,6 +350,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::PanelScale => larp_gpu::overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
+        Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -368,6 +373,13 @@ fn ours_status(target: Target) -> String {
         Target::Fov(_) => String::new(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mouselook::pad_screens_supported() {
+                String::new()
+            } else {
+                "Stick response inactive on this build. Your choices are saved.".into()
+            }
+        }
         Target::FirstPerson
         | Target::FirstPersonFov
         | Target::ScreenEffect(_)
@@ -787,7 +799,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::PanelScale => None,
+            | Target::PanelScale
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_) => None,
         }
     }
 }
@@ -828,7 +842,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::PanelScale => {}
+            | Target::PanelScale
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_) => {}
         }
     }
 }

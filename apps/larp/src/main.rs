@@ -73,7 +73,7 @@ fn tune_allocator() {
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
 /// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+pub(crate) static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(

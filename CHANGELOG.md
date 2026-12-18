@@ -1,5 +1,40 @@
 # Changelog
 
+## LowSpec 1.1.0 - VRAM 4–8 GB, stability, streaming, audio SIMD, Photo Mode PNG & launcher upgrades
+
+> **Base**: VODKA NoMesh LowSpec `v1.0.0` (VODKA NoMesh `0.8.6`) + selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`).
+> **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`). Existing `v1.0.0` users keep their warm `VSH2` cache without re-running `Prepare Shaders`.
+
+### Verified RX 5600 XT 6 GB Results (`v1.0.0` vs `v1.1.0`, 10,000-frame live test, identical settings)
+- **Global avg FPS (`>=1000` frames)**: `22.40 FPS (44.65 ms)` → **`23.24 FPS (43.03 ms)`** (`+0.84 FPS` / `−1.62 ms`).
+- **1% Low global**: `8.18 FPS` → **`11.01 FPS`** (**`+34.6 %`**).
+- **p99 frame time**: `64.29 ms` → **`58.94 ms`** (`−5.35 ms`).
+- **Stutters `>100 ms`**: `0.16 %` → **`0.07 %`** (**`−56 %`**); **`>200 ms` stutters in open world (`3000–9999`)**: **`0.00 %`**.
+- **VRAM usage**: `5,228 MB` → **`4,852 MB` (min 4) / `4,760 MB` (min 7)** (**`−376` to `−468 MB` VRAM**).
+- **Process commit RAM**: `15,592 MB` → **`14,715 MB` (min 4) / `14,351 MB` (min 7)** (**`−877` to `−1,241 MB` RAM**).
+
+### VRAM & Memory Management (4–8 GB GPUs)
+- Backported `skuza-f6426ea6`, `skuza-7132b81e`, `skuza-41441a01`, and `legacy-terrain`: 32 MiB initial texture heap blocks on constrained budgets, dynamic `tex_cap` (`2/3` budget ceiling), `ownedslab` heap-commit budgeting and automatic fragment reclamation, improved `sparse`/`pager`/`poolheap`/`shadow` residency, and safe near-terrain reload handling.
+
+### Stability & Crash Protection
+- Backported `legacy-compat`, `legacy-copy-state`, and `skuza-f5594ff6`: hardened legacy D3D12 copy/barrier state transitions, skipped nested shader-prep invocations (`#3028`), and added the AMD startup/offline PSO crash journal (`#3182`) to recover safely from driver compiler stalls.
+
+### CPU, Streaming & Audio SIMD
+- Backported `legacy-mesh-opt`: root signature/binding elision in `mesh_emu/record.rs` (measured **~28,930 redundant root bindings elided per frame** on RX 5600 XT).
+- Backported `skuza-d494eb0d` + `skuza-24754871`: persistent plain-ZLIB `dstorage` store (8 GiB cap, 256 KiB write batching, grouped `Destinations` scans, off-lock `inflate_cache` eviction, and `xmem` empty-clear).
+- Backported `skuza-2b493766` + `skuza-fcffdc13`: AVX2+FMA DSP reverb, `larp-opus` IMDCT runtime CPU dispatch, AVX2/SSE2 SIMD XMA audio decoder (including `#1020` quant-step fix), and two-slice ring copy in `audio.rs`.
+
+### Photo Mode PNG, Controls & Launcher (`v1.1.0`)
+- Backported `skuza-0baee1c6`: **Photo Mode full-resolution SDR PNG export** (`#1756`, saved automatically to `data/screenshots/photo-*.png`), non-16:9 phone photo pitch/stride fix (`RDNA #118`), and cube/cube-array descriptor bounds checks.
+- Backported `skuza-75aada96`: independent left/right **analog stick sensitivity & quadratic response curves** (`#2812`, exposed in Launcher Controls & F10 menu across all 12 locales) and **swapped left-handed mouse buttons** support (`#1994`).
+- Backported `skuza-a6351662` + `skuza-c00f5eda`: **live WDDM HAGS detection** via `D3DKMTQueryAdapterInfo(KMTQAITYPE_WDDM_2_7_CAPS)` in PC Setup and **per-adapter GPU driver version** display.
+- Preserved 100 % of LowSpec `v1.0.0` features (4 1-click presets, Full Reset, ReBAR check, synced `LARP_AMD_FAST_FP` shader preparation, and AMD RDNA1 near-terrain fix).
+
+## LowSpec 1.0.0 - Initial public release (base VODKA NoMesh 0.8.6)
+
+- Zero-visual-loss engine optimizations (`VODKA_RX_DEDUP_ARGS_BARRIER=1`, `VODKA_RX_SKIP_DEAD_RT=1`, `VODKA_RX_NO_RT_MINIMAL_BVH=1`, 6 GB VRAM budgeting, direct ReBAR uploads with automatic fallback, and AMD RDNA1 `MST_DS_TerrainTransform` near-terrain fix).
+- Enhanced official VODKA launcher (`vodka-launcher.exe`) with 4 universal 1-click LowSpec presets, Full Reset to Recommended, Resizable BAR / SAM detection in PC Setup, and synced `Prepare Shaders` policy.
+
 ## 0.8.6 - NoMesh integration of Vodka 0.7.1
 
 See the NoMesh release notes for the compatibility changes and hardware verification limits. The upstream runtime remains Vodka 0.7.1.

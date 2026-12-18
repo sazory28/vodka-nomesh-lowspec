@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::System::Threading::WaitForSingleObject;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -33,57 +33,69 @@ fn bound() -> Option<Duration> {
     (seconds != 0).then(|| Duration::from_secs(seconds))
 }
 
-/// Waits in one-second slices so removal and a stuck GPU are recognized
-/// before the title's own watchdog times out.
+fn wait_signaled(result: WAIT_EVENT) -> Result<bool, u32> {
+    match result {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        other => Err(other.0),
+    }
+}
+
+fn check_device(what: &str) {
+    if let Some(host) = super::host_if_initialized()
+        && let Err(error) = unsafe { host.device.GetDeviceRemovedReason() }
+    {
+        super::fail(format_args!("host GPU device removed while waiting for {what}: {error}"));
+    }
+}
+
+pub(super) fn wait_unbounded(event: HANDLE, what: &str) {
+    wait_in_mode(event, what, Mode::Off, || {});
+}
+
 pub(super) fn wait(event: HANDLE, what: &str, on_slow: impl FnOnce()) {
-    let mode = mode();
+    wait_in_mode(event, what, mode(), on_slow);
+}
+
+fn wait_in_mode(event: HANDLE, what: &str, mode: Mode, on_slow: impl FnOnce()) {
     let start = Instant::now();
-    let bound = bound();
+    let bound = if mode == Mode::Watchdog { bound() } else { None };
     let mut on_slow = Some(on_slow);
     loop {
-        let slice = if mode == Mode::Watchdog {
-            1000
-        } else {
-            INFINITE
-        };
         // SAFETY: the caller owns this event for the duration of the wait.
-        let result = unsafe { WaitForSingleObject(event, slice) };
-        if result == WAIT_OBJECT_0 {
-            let elapsed = start.elapsed();
-            if elapsed >= Duration::from_secs(1) {
+        let result = unsafe { WaitForSingleObject(event, 1000) };
+        let signaled = wait_signaled(result).unwrap_or_else(|code| {
+            super::fail(format_args!("card wait for {what} failed ({code:#x})"));
+        });
+        check_device(what);
+        let elapsed = start.elapsed();
+        if signaled {
+            if mode != Mode::Off && elapsed >= Duration::from_secs(1) {
                 tracing::warn!(what, ms = elapsed.as_millis() as u64, "card wait ended");
             }
             return;
         }
-        if result != WAIT_TIMEOUT {
-            super::fail(format_args!(
-                "card wait for {what} failed ({:#x})",
-                result.0
-            ));
-        }
-        // SAFETY: a plain query on the live device.
-        if let Some(host) = super::host()
-            && unsafe { host.device.GetDeviceRemovedReason() }.is_err()
-        {
-            super::fail(format_args!(
-                "host GPU device removed while waiting for {what}"
-            ));
-        }
-        let elapsed = start.elapsed();
         if bound.is_some_and(|bound| elapsed >= bound) {
             let context = format!(
                 "card wait for {what} exceeded LARP_CARD_WAIT_BOUND_S after {} s, submissions started {}, finished {}",
-                elapsed.as_secs(),
-                super::started(),
-                super::finished(),
+                elapsed.as_secs(), super::started(), super::finished(),
             );
             crate::stall::say(&context);
             super::fail(format_args!("{context}"));
         }
-        if elapsed >= Duration::from_secs(5)
+        if mode != Mode::Off && elapsed >= Duration::from_secs(5)
             && let Some(on_slow) = on_slow.take()
         {
             on_slow();
         }
     }
+}
+
+#[test]
+fn compat_wait_only_object_signals_completion() {
+    use windows::Win32::Foundation::WAIT_FAILED;
+    assert_eq!(wait_signaled(WAIT_OBJECT_0), Ok(true));
+    assert_eq!(wait_signaled(WAIT_TIMEOUT), Ok(false));
+    assert_eq!(wait_signaled(WAIT_FAILED), Err(WAIT_FAILED.0));
+    assert_eq!(wait_signaled(WAIT_EVENT(0x80)), Err(0x80));
 }

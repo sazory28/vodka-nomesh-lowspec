@@ -625,7 +625,7 @@ test('on-foot layout is a single localized switch reflecting the saved preferenc
   const state = {
     bindingsLoading: false, bindingsSource: undefined, bindingsState: { keys: {}, aimSensitivity: 0.0015, sensitivity: 0.135 },
     autoPadLayoutControl, keybindGroups, boot: { singleKeyActions: [] }, capturingBind: null, lookKeysOpen: false,
-    promptStyleOptions, autoCenterOptions, sprintModeOptions, icons: {}, dualsenseFields: [], renderFieldByKey: () => '',
+    promptStyleOptions, autoCenterOptions, sprintModeOptions, icons: {}, dualsenseFields: [], stickFields: [], renderFieldByKey: () => '',
     t, tx: (...args) => esc(t(...args)), esc, renderSwitch, renderChoices,
   }
   runInNewContext(ts.transpileModule(functions.map(node => node.getText()).join('\n'), {
@@ -822,6 +822,32 @@ test('updater lines without a version are translated whole, never as a file name
     for (const message of fixed) {
       assert.ok(catalog[message]?.trim(), code + ' has no translation for: ' + message)
       assert.equal(backendText(message), catalog[message], code)
+    }
+  }
+  await setLanguage('en', null)
+})
+
+test('all 12 catalogs cover the live HAGS and controller stick messages', async () => {
+  const messages = [
+    'The graphics card shown here does not support hardware scheduling.',
+    'Enabled in Windows settings but still inactive on this card. You may need to restart Windows.',
+    'Enabled in Windows settings. The current state could not be checked.',
+    'Disabled in Windows settings. The current state could not be checked.',
+    'Left stick sensitivity',
+    'Left stick curve',
+    'Right stick sensitivity',
+    'Right stick curve',
+    'Controller only. Below 100%, a full push no longer reaches full speed.',
+    'Controller only. Quadratic softens small movements and keeps full speed at the edge.',
+    'Linear',
+    'Quadratic',
+  ]
+  for (const code of languages) {
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    await setLanguage(code, null)
+    for (const message of messages) {
+      assert.ok(catalog[message]?.trim(), code + ' missing: ' + message)
+      assert.equal(backendText(message), catalog[message], code + ' ' + message)
     }
   }
   await setLanguage('en', null)

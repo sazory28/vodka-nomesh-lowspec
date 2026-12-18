@@ -974,11 +974,39 @@ fn fill_block(context: Context, voice: &mut Voice) -> Option<u32> {
     let write = context.field(0, 27, 5) % size;
     let address = context.get(7).checked_add(write * BLOCK_BYTES as u32)?;
     let out = heap_bytes(address, BLOCK_BYTES)?;
-    for pair in out.as_chunks_mut::<2>().0 {
-        let sample = voice.pcm.pop_front().unwrap_or(0);
-        voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
+    let (front, back) = voice.pcm.as_slices();
+    let front = &front[..front.len().min(SAMPLES_PER_BLOCK)];
+    let back = &back[..back.len().min(SAMPLES_PER_BLOCK - front.len())];
+    let count = front.len() + back.len();
+    #[cfg(target_endian = "little")]
+    {
+        let front_bytes = size_of_val(front);
+        let back_bytes = size_of_val(back);
+        // SAFETY: `out` has BLOCK_BYTES length and front_bytes + back_bytes <= BLOCK_BYTES.
+        unsafe {
+            std::ptr::copy_nonoverlapping(front.as_ptr().cast::<u8>(), out.as_mut_ptr(), front_bytes);
+            if back_bytes != 0 {
+                std::ptr::copy_nonoverlapping(
+                    back.as_ptr().cast::<u8>(),
+                    out.as_mut_ptr().add(front_bytes),
+                    back_bytes,
+                );
+            }
+        }
+    }
+    #[cfg(target_endian = "big")]
+    for (pair, &sample) in out.as_chunks_mut::<2>().0.iter_mut().zip(front.iter().chain(back)) {
         pair.copy_from_slice(&sample.to_le_bytes());
     }
+    if count < SAMPLES_PER_BLOCK {
+        out[count * 2..].fill(0);
+    }
+    if cfg!(any(test, feature = "diagnostics")) || tracing::enabled!(tracing::Level::DEBUG) {
+        for &sample in front.iter().chain(back) {
+            voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
+        }
+    }
+    voice.pcm.drain(..count);
     voice.trace.produced += SAMPLES_PER_BLOCK / context.channels();
     Some(advance_block(write, 1, size))
 }

@@ -1,0 +1,3 @@
+49088e499b7be3d54ebea04a739a80600d20249aaf3c2ffe9ef46fa3af1bfe8a  vodka-nomesh-lowspec-v1.0.0-win64.zip
+a8bcdb33eb118dc27d25050e9acc9ff422c671510529ad8c11b81e814a6df12c  vodka-launcher.exe
+04f73944e19868c8b83c0d764af966130feb335650e871601a4077ff6a67ebbc  vodka.exe

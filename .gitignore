@@ -1,0 +1,33 @@
+# Build artifacts
+/target/
+/launcher/node_modules/
+/launcher/dist/
+/launcher/src-tauri/target/
+/launcher/src-tauri/gen/
+
+# Binaries & runtime DLLs (distributed via GitHub Releases / Runtimes tab)
+*.exe
+*.dll
+*.pdb
+*.dxil
+*.zip
+
+# User data, game dumps, shader caches & local logs (NEVER commit!)
+/cache/
+/data/
+/logs/
+/mods/
+/webview/
+/D3D12/
+/dlss/
+/fsr/
+/xess/
+/dittosr/
+/streamline/
+/mfg/
+launcher-config.json
+settings.ini
+bindings.ini
+*.rpf
+*.ttpf
+*.log

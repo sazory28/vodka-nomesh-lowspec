@@ -1,0 +1,30 @@
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -333,6 +333,26 @@
+         const FfxFloat32 fFrameIndexFactor = FfxFloat32(FrameIndexSinceLastReset() < 10);
+         fGameMvBias = ffxLerp(fGameMvBias, 1.0f, fFrameIndexFactor);
+ 
++        // RX lab: normalized dot can rate two different gray levels as identical.
++        // Reject an isolated brightness outlier only with three supporting samples.
++        // Reuse existing taps. Avoid holes, borders, camera cuts and car-shadow masks.
++        const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
++        const float g0 = dot(fPrevColorGame.fRaw, luma);
++        const float g1 = dot(fCurrColorGame.fRaw, luma);
++        const float o0 = dot(fPrevColorOF.fRaw, luma);
++        const float o1 = dot(fCurrColorOF.fRaw, luma);
++        const float center = (o0 + o1) * 0.5f;
++        const float scale = max(0.20f, abs(center));
++        const float support = max(abs(o0 - o1), min(abs(g0 - center), abs(g1 - center)));
++        const float certainty = 1.0f - smoothstep(0.04f * scale, 0.14f * scale, support);
++        const float impulse = smoothstep(0.25f * scale, 0.70f * scale, abs(g0 - g1));
++        const float valid = min(min(fPrevColorOF.fBilinearWeightSum, fCurrColorOF.fBilinearWeightSum),
++                                min(fPrevColorGame.fBilinearWeightSum, fCurrColorGame.fBilinearWeightSum));
++        if (valid > 0.999f && fDisoccludedFactor == 0.0f && fFrameIndexFactor == 0.0f &&
++            fEdgeFade == 0.0f && fLarpShadowZone == 0.0f && fInPaintingWeight == 0.0f)
++        {
++            fGameMvBias *= 1.0f - 0.75f * certainty * impulse;
++        }
+         fGameMvBias = ffxSaturate(fGameMvBias);
+         const FfxFloat32 fOFEdgeFade = fGameMvBias < 1.0f
+             ? ComputeGenerationEdgeFade(fRectMarginPx, ofMv.fMotionVector * ColorRectSize())

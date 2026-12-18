@@ -5,13 +5,13 @@
 > **Base**: VODKA NoMesh LowSpec `v1.0.0` (VODKA NoMesh `0.8.6`) + selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`).
 > **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`). Existing `v1.0.0` users keep their warm `VSH2` cache without re-running `Prepare Shaders`.
 
-### Verified RX 5600 XT 6 GB Results (`v1.0.0` vs `v1.1.0`, 10,000-frame live test, identical settings)
-- **Global avg FPS (`>=1000` frames)**: `22.40 FPS (44.65 ms)` → **`23.24 FPS (43.03 ms)`** (`+0.84 FPS` / `−1.62 ms`).
+### Verified RX 5600 XT 6 GB Results (`v1.0.0` vs `v1.1.0`, identical settings)
+- **Global avg FPS**: `22.40 FPS (44.65 ms)` → **`23.24 FPS (43.03 ms)`** (`+0.84 FPS` / `−1.62 ms`).
 - **1% Low global**: `8.18 FPS` → **`11.01 FPS`** (**`+34.6 %`**).
 - **p99 frame time**: `64.29 ms` → **`58.94 ms`** (`−5.35 ms`).
-- **Stutters `>100 ms`**: `0.16 %` → **`0.07 %`** (**`−56 %`**); **`>200 ms` stutters in open world (`3000–9999`)**: **`0.00 %`**.
-- **VRAM usage**: `5,228 MB` → **`4,852 MB` (min 4) / `4,760 MB` (min 7)** (**`−376` to `−468 MB` VRAM**).
-- **Process commit RAM**: `15,592 MB` → **`14,715 MB` (min 4) / `14,351 MB` (min 7)** (**`−877` to `−1,241 MB` RAM**).
+- **Stutters `>100 ms`**: `0.16 %` → **`0.07 %`** (**`−56 %`**); **`>200 ms` stutters in open world**: **`0.00 %`**.
+- **VRAM usage**: `5,228 MB` → **`4,760–4,852 MB`** (**`−376` to `−468 MB` VRAM**).
+- **Process commit RAM**: `15,592 MB` → **`14,351–14,715 MB`** (**`−877` to `−1,241 MB` RAM**).
 
 ### VRAM & Memory Management (4–8 GB GPUs)
 - Backported `skuza-f6426ea6`, `skuza-7132b81e`, `skuza-41441a01`, and `legacy-terrain`: 32 MiB initial texture heap blocks on constrained budgets, dynamic `tex_cap` (`2/3` budget ceiling), `ownedslab` heap-commit budgeting and automatic fragment reclamation, improved `sparse`/`pager`/`poolheap`/`shadow` residency, and safe near-terrain reload handling.

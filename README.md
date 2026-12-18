@@ -11,18 +11,18 @@
 ## Español — Novedades `v1.1.0`, actualización segura y guía rápida
 
 ### Resultados reales medidos en hardware (`v1.0.0` vs `v1.1.0`)
-Probado durante 10,000 frames continuos (7 min 17 s) en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** con exactamente la misma configuración (`1664×936`, XeSS Calidad, FG OFF, texturas −1, distancia 75 %, multitud/tráfico 65 %, sombras `far`):
+Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** con exactamente la misma configuración (`1664×936`, XeSS Calidad, FG OFF, texturas −1, distancia 75 %, multitud/tráfico 65 %, sombras `far`):
 
 | Métrica (RX 5600 XT 6 GB, mismos ajustes) | LowSpec `v1.0.0` | **LowSpec `v1.1.0`** | Diferencia |
 | :--- | :---: | :---: | :---: |
-| FPS promedio global (`>=1000` frames) | 22.40 FPS (`44.65 ms`) | **23.24 FPS (`43.03 ms`)** | **+0.84 FPS (`−1.62 ms`)** |
+| FPS promedio global | 22.40 FPS (`44.65 ms`) | **23.24 FPS (`43.03 ms`)** | **+0.84 FPS (`−1.62 ms`)** |
 | **1 % Low global (fluidez real)** | 8.18 FPS | **11.01 FPS** | **+34.6 % (+2.83 FPS)** |
 | Frametime p99 | 64.29 ms | **58.94 ms** | **−5.35 ms** |
 | Tirones `>100 ms` | 0.16 % | **0.07 %** | **−56 % menos tirones** |
-| Tirones `>200 ms` en mundo abierto (`3000–9999`) | — | **0.00 %** | 7,000 frames sin congelamientos |
-| Mundo abierto (`3000–5999` frames) | 20.98–21.08 FPS | **24.35–25.17 FPS** | **1 % low `14.20 → 18.52 FPS`** |
-| **VRAM en uso** (min 4 / min 7) | 5,228 MB | **4,852 MB / 4,760 MB** | **−376 a −468 MB VRAM** |
-| **RAM del proceso (commit)** (min 4 / min 7) | 15,592 MB | **14,715 MB / 14,351 MB** | **−877 a −1,241 MB RAM** |
+| Tirones `>200 ms` en mundo abierto | — | **0.00 %** | Sin congelamientos |
+| Mundo abierto (ciudad y recorrido) | 20.98–21.08 FPS | **24.35–25.17 FPS** | **1 % low `14.20 → 18.52 FPS`** |
+| **VRAM en uso** | 5,228 MB | **4,760–4,852 MB** | **−376 a −468 MB VRAM** |
+| **RAM del proceso (commit)** | 15,592 MB | **14,351–14,715 MB** | **−877 a −1,241 MB RAM** |
 | Invalidación de caché de shaders (`VSH2`) | — | **0 %** (`19,109` reutilizados) | **Sin re-preparar shaders** |
 
 *(Frente a VODKA NoMesh `0.8.6` base en la misma RX 5600 XT, LowSpec ya sumaba +3 FPS en ciudad densa, −84.6 % barreras `scoped_barriers` en `mesh_emu` y la corrección del terreno/arena negra en AMD RDNA1.)*
@@ -93,7 +93,7 @@ Get-FileHash vodka-nomesh-lowspec-v1.1.0-win64.zip, vodka-launcher.exe, vodka.ex
 
 | Archivo | SHA-256 |
 | :--- | :--- |
-| `vodka-nomesh-lowspec-v1.1.0-win64.zip` | `3EC8DFA2AEB6DC812BD2A57A92CC0918A59E42D3B9B49BDBB39CD3501E1B20B3` |
+| `vodka-nomesh-lowspec-v1.1.0-win64.zip` | `C2B328DD80B3A9DD45ECBAF10B16AEB3DFB8BE7C1EA06345966EF0650A2F76A8` |
 | `vodka-launcher.exe` (`v1.1.0`) | `9253C8ED8881F8C31BB8E9F6F6D5082B57BF06DE063F752A2C6BF8F24375DC65` |
 | `vodka.exe` (`LowSpec v1.1.0`) | `88D04D07318B5B7CC45FCF035DB9BF4DCF9E902E4AEEEA7252B064EB46C50384` |
 
@@ -105,8 +105,8 @@ Los mismos hashes (incluido el del archivo `.zip`) se publican en [SHA256SUMS.tx
 
 **VODKA NoMesh LowSpec `v1.1.0`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** with selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`), tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
 
-### What's New in `v1.1.0` (Measured on RX 5600 XT 6 GB, 10,000-frame live test vs `v1.0.0`)
-- **+34.6 % 1% Low FPS** (`8.18 → 11.01 FPS`), **−5.35 ms p99** (`64.29 → 58.94 ms`), **−56 % `>100 ms` stutters**, **0.00 % `>200 ms` hitches** in open world (`3000–9999`), **−376 to −468 MB VRAM**, and **−877 to −1,241 MB commit RAM**, with **0 % shader cache invalidation**.
+### What's New in `v1.1.0` (Tested on RX 5600 XT 6 GB vs `v1.0.0`)
+- **+34.6 % 1% Low FPS** (`8.18 → 11.01 FPS`), **−5.35 ms p99** (`64.29 → 58.94 ms`), **−56 % `>100 ms` stutters**, **0.00 % `>200 ms` hitches** in open world, **−376 to −468 MB VRAM**, and **−877 to −1,241 MB commit RAM**, with **0 % shader cache invalidation**.
 - **VRAM 4–8 GB & stability**: 32 MiB initial texture blocks, dynamic `tex_cap` (`2/3` budget), `ownedslab` commit budgeting & fragment reclamation, hardened legacy copy/barrier transitions, nested shader-prep guard (`#3028`), and AMD startup PSO crash recovery journal (`#3182`).
 - **CPU, streaming & audio SIMD**: `mesh_emu` root binding elision (~28,930 elided/frame), persistent 8 GiB plain-ZLIB `dstorage` store + 256 KiB batching + off-lock `inflate_cache` eviction, AVX2+FMA DSP reverb, `larp-opus` IMDCT RTCD, and AVX2/SSE2 SIMD XMA decoder (`#1020`).
 - **Photo Mode PNG, controls & launcher**: full-resolution SDR PNG export (`#1756`, saved to `data/screenshots/photo-*.png`), non-16:9 phone photo pitch fix (`RDNA #118`), independent left/right stick sensitivity & quadratic curves (`#2812`), swapped left-handed mouse buttons (`#1994`), live WDDM HAGS check, and per-adapter GPU driver version reporting.

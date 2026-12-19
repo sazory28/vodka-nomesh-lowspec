@@ -250,6 +250,17 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: pairChoices('5', '6', '7', '8'),
   },
   {
+    key: 'lowspecFsrVariant',
+    label: 'FSR Variant',
+    description: 'Standard uses AMD FSR 3.1. HLX FSR 4 Full (4.1.2) improves image quality and stability; Lite targets higher FPS.',
+    control: 'select',
+    choices: [
+      ['standard', 'Standard (AMD FSR 3.1)'],
+      ['hlx-full', 'HLX FSR 4 Full (4.1.2 · Best quality)'],
+      ['hlx-lite', 'HLX FSR 4 Lite (Max FPS)'],
+    ],
+  },
+  {
     key: 'dlssPreset',
     label: 'DLSS model preset',
     description: 'Changes how DLSS rebuilds the image. Leave on Auto if unsure.',
@@ -600,6 +611,7 @@ export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_de
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
   'upscaler',
+  'lowspecFsrVariant',
   'upscaler_mode',
   'ray_reconstruction',
   'upscaler_sharpening',
@@ -810,6 +822,7 @@ export const runtimeHighlights: Record<string, string> = {
   'dlss-rr': 'RTX Ray Reconstruction',
   'dlss-int8': 'RTX 20/30 INT8 Acceleration',
   fsr: 'Universal FSR',
+  helixsr: 'FSR 4.1.2 Full + Lite',
   xess: 'Intel XeSS SR + FG',
   streamline: 'DLSS Frame Gen + Reflex',
   mfg: 'RTX 20/30/40 DLSS FG Unlocker',

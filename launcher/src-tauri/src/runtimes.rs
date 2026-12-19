@@ -209,6 +209,33 @@ const PACKAGES: &[Package] = &[
         ],
     },
     Package {
+        id: "helixsr",
+        title: "HelixSR 3.4.1 (HLX FSR 4.1.2)",
+        detail: "Optional FSR 4.1.2 upscaling (Full and Lite) for GPUs without native FSR 4.",
+        folder: "fsr-hlx",
+        source: Source::Archive {
+            url: "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
+            pin: Some("31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da"),
+        },
+        members: &[
+            Member::new(
+                "full/amd_fidelityfx_upscaler_dx12.dll",
+                "HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll",
+                "31d59a0f95bcdaf268d2f37ed6885c05037ad07b4d07131bb29835365d70fc57",
+            ),
+            Member::new(
+                "full/hlx_fsr4.ini",
+                "HelixSR-3.4.1/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini",
+                "d78dc1d929ed10b0d3fb2c9a9c5f8e420a9339a0f4fd5c261720eb49b392cab7",
+            ),
+            Member::new(
+                "lite/amd_fidelityfx_upscaler_dx12.dll",
+                "HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll",
+                "8b3def5f363e3221c484ef6d196360c4695ac0ea66c02d8a88c26f51fc63fc94",
+            ),
+        ],
+    },
+    Package {
         id: "xess",
         title: "Intel XeSS 3.0.2",
         detail: "XeSS upscaling and frame generation.",
@@ -724,5 +751,30 @@ mod tests {
         assert!(stage("modified".as_bytes(), temp.path(), &member).is_err());
         assert_eq!(fs::read_to_string(old).unwrap(), "original");
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn helixsr_package_has_pinned_archive_and_nested_variants() {
+        let pkg = lookup("helixsr").unwrap();
+        assert_eq!(pkg.folder, "fsr-hlx");
+        match pkg.source {
+            Source::Archive { url, pin } => {
+                assert!(url.ends_with("/HelixSR-3.4.1.zip"));
+                assert_eq!(
+                    pin,
+                    Some("31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da")
+                );
+            }
+            _ => panic!("helixsr must use Source::Archive"),
+        }
+        let names: Vec<&str> = pkg.members.iter().map(|m| m.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "full/amd_fidelityfx_upscaler_dx12.dll",
+                "full/hlx_fsr4.ini",
+                "lite/amd_fidelityfx_upscaler_dx12.dll",
+            ]
+        );
     }
 }

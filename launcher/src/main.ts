@@ -276,6 +276,7 @@ function selectedRuntimes() {
     upscaler: settingValue('upscaler'), generator: settingValue('frame_generator'),
     generation: settingValue('frame_generation'), rr: settingValue('ray_reconstruction'),
     int8: config.launch.dlssInt8 !== 'off', unlocker: config.launch.useMfgUnlocker,
+    fsrVariant: config.launch.lowspecFsrVariant,
   })
 }
 
@@ -433,6 +434,11 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
+  }
+  if (key === 'lowspecFsrVariant') {
+    if (up !== 'fsr' && !(up === 'default' && !isNvidiaGpu())) {
+      return { disabled: true, offHint: 'Only when Upscaler is set to FSR.' }
+    }
   }
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr' || up === 'xess' || up === 'dittosr') {
@@ -1101,6 +1107,19 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
     </div>`
 }
 
+function renderLaunchSelectHtml(id: string, key: keyof LaunchOptions): string {
+  const field = launchFields.find(f => f.key === key)
+  const choices = field?.choices ?? []
+  const current = String(config.launch[key] ?? '')
+  return `
+    <div class="select-wrap">
+      <select id="${id}" class="select-native" aria-label="${tx(field?.label ?? key)}" data-option="${esc(key)}">
+        ${choices.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(launchChoiceLabel(l))}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
 /* ============================================================================
  * PLAY VIEW (First-Run 2-Step Setup OR Ready Quick-Launch + Quick Graphics)
  * ============================================================================ */
@@ -1332,6 +1351,32 @@ function renderXessBannerOnPlay(): string {
       <div class="mfg-inline-actions">
         <button type="button" class="btn sm primary" data-runtime="xess" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
           ${icons.download}<span>${tx('Install XeSS')}</span>
+        </button>
+      </div>
+    </div>`
+}
+
+function renderHelixBannerOnPlay(): string {
+  if (!runtimesChecked) return ''
+  const up = settingValue('upscaler')
+  const fsrActive = up === 'fsr' || (up === 'default' && !isNvidiaGpu())
+  if (!fsrActive || config.launch.lowspecFsrVariant === 'standard') return ''
+  const missing = packages.some(pkg => (pkg.id === 'helixsr' || pkg.id === 'fsr') && pkg.status !== 'Verified')
+  if (!missing) return ''
+  const unavailable = !config.paths.larpExe
+  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
+  return `
+    <div class="mfg-inline-bar is-missing">
+      <div class="mfg-inline-info">
+        <span class="dot warn"></span>
+        <span>
+          <strong>${tx('HelixSR 3.4.1 Runtime Required')}</strong>
+          <span class="mfg-inline-sub">${tx('Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.')}</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        <button type="button" class="btn sm primary" data-runtime="helixsr" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
+          ${icons.download}<span>${tx('Install HelixSR')}</span>
         </button>
       </div>
     </div>`
@@ -1610,6 +1655,11 @@ function renderQuickGraphicsInner(): string {
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
       )}
+      ${(up === 'fsr' || (up === 'default' && !isNvidiaGpu())) && typeof renderLaunchSelectHtml === 'function' ? row(
+        t('FSR Variant'),
+        t('Standard uses AMD FSR 3.1. HLX FSR 4 Full (4.1.2) improves image quality and stability; Lite targets higher FPS.'),
+        renderLaunchSelectHtml('quick-fsr-variant', 'lowspecFsrVariant'),
+      ) : ''}
       ${row(
         t('Frame generation'),
         !generatorDisabled && gen === 'xess' && !isIntelGpu()
@@ -1627,6 +1677,7 @@ function renderQuickGraphicsInner(): string {
       )}
     </div>
     ${renderXessBannerOnPlay()}
+    ${typeof renderHelixBannerOnPlay === 'function' ? renderHelixBannerOnPlay() : ''}
     ${renderMfgBannerOnPlay()}`
 }
 
@@ -2024,11 +2075,16 @@ function renderUpscalingCallout(): string {
 function renderDlssRuntimeCallouts(): string {
   if (!runtimesChecked) return ''
   const dlssAvailable = !getFieldDimState('dlssInt8').disabled
+  const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgActive = fg !== 'default' && fg !== 'off'
-  const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && settingValue('frame_generator') === 'xess')
+  const wantsXess = up === 'xess' || (fgActive && settingValue('frame_generator') === 'xess')
+  const wantsFsr = up === 'fsr' || (up === 'default' && !isNvidiaGpu())
+  const wantsHlxFsr = wantsFsr && config.launch.lowspecFsrVariant !== 'standard'
   const features = [
     { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
+    { enabled: wantsHlxFsr, id: 'helixsr', label: 'HelixSR 3.4.1 (HLX FSR 4.1.2)' },
+    { enabled: wantsFsr, id: 'fsr', label: 'AMD FidelityFX 2.4.0' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: t('DLSS Ray Reconstruction') },
     { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: t('DLSS INT8 Accelerator') },
   ]
@@ -2869,10 +2925,12 @@ function syncSliderInPlace(key: string): void {
 function refreshSettingsViewPreservingFocus(): void {
   if (tab === 'Play') {
     updateQuickGraphics()
+    updateFactsBar()
     return
   }
   if (tab !== 'Settings') return
   drawSettingsTabContent()
+  updateChrome()
 }
 
 /* ============================================================================
@@ -3701,6 +3759,10 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   if (runtimeBusy || isBusyProcess() || !config.paths.larpExe) return
   if (act === 'all') {
     await installRuntimeIds(selectedRuntimes().pending.map(pkg => pkg.id))
+    return
+  }
+  if (act === 'helixsr' && packages.some(pkg => pkg.id === 'fsr' && pkg.status !== 'Verified')) {
+    await installRuntimeIds(['fsr', 'helixsr'])
     return
   }
   let files: string[] = []
@@ -5149,7 +5211,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('LowSpec releases')}">
-              <span class="rail-update-ver">v1.1.1</span>
+              <span class="rail-update-ver">v1.2.0</span>
               <span class="rail-update-label">${tx('LowSpec releases')}</span>
             </button>
           </div>

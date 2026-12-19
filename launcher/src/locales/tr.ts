@@ -1141,5 +1141,18 @@ export default {
   "LowSpec releases": "LowSpec sürümleri",
   "Guide & updates": "Rehber ve güncellemeler",
   "Open Vodka NoMesh LowSpec on GitHub": "Vodka NoMesh LowSpec'i GitHub'da aç",
-  "All graphics and engine settings restored to recommended LowSpec.": "Tüm grafik ve motor ayarları önerilen LowSpec tabanına sıfırlandı."
+  "All graphics and engine settings restored to recommended LowSpec.": "Tüm grafik ve motor ayarları önerilen LowSpec tabanına sıfırlandı.",
+  "Optional FSR 4.1.2 upscaling (Full and Lite) for GPUs without native FSR 4.": "Yerel FSR 4 desteği olmayan GPU’lar için isteğe bağlı FSR 4.1.2 ölçekleme (Full ve Lite).",
+  "FSR 4.1.2 Full + Lite": "FSR 4.1.2 Full + Lite",
+  "FSR Variant": "FSR Varyantı",
+  "Standard uses AMD FSR 3.1. HLX FSR 4 Full (4.1.2) improves image quality and stability; Lite targets higher FPS.": "Standart, AMD FSR 3.1 kullanır. HLX FSR 4 Full (4.1.2) görüntü kalitesini ve kararlılığı artırır; Lite daha yüksek FPS hedefler.",
+  "Standard (AMD FSR 3.1)": "Standart (AMD FSR 3.1)",
+  "HLX FSR 4 Full (4.1.2 · Best quality)": "HLX FSR 4 Full (4.1.2 · En iyi kalite)",
+  "HLX FSR 4 Lite (Max FPS)": "HLX FSR 4 Lite (Maks. FPS)",
+  "Only when Upscaler is set to FSR.": "Yalnızca ölçekleyici FSR olarak ayarlandığında.",
+  "HelixSR 3.4.1 Runtime Required": "HelixSR 3.4.1 çalışma zamanı gerekli",
+  "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "Doğrulanmış HelixSR 3.4.1’i (HLX FSR 4.1.2 Full ve Lite) tek tıkla indirin.",
+  "Install HelixSR": "HelixSR’yi yükle",
+  "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
 } satisfies Record<string, string>

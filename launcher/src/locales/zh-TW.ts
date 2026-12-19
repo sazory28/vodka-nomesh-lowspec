@@ -1385,5 +1385,18 @@ export default {
   "LowSpec releases": "LowSpec 版本",
   "Guide & updates": "指南與更新",
   "Open Vodka NoMesh LowSpec on GitHub": "在 GitHub 上開啟 Vodka NoMesh LowSpec",
-  "All graphics and engine settings restored to recommended LowSpec.": "所有圖形與引擎設定已還原為建議的 LowSpec 基礎配置。"
+  "All graphics and engine settings restored to recommended LowSpec.": "所有圖形與引擎設定已還原為建議的 LowSpec 基礎配置。",
+  "Optional FSR 4.1.2 upscaling (Full and Lite) for GPUs without native FSR 4.": "適用於無原生 FSR 4 顯示卡的選用 FSR 4.1.2 超解析度（Full 與 Lite）。",
+  "FSR 4.1.2 Full + Lite": "FSR 4.1.2 Full + Lite",
+  "FSR Variant": "FSR 變體",
+  "Standard uses AMD FSR 3.1. HLX FSR 4 Full (4.1.2) improves image quality and stability; Lite targets higher FPS.": "標準版使用 AMD FSR 3.1。HLX FSR 4 Full（4.1.2）可提升畫質與穩定度；Lite 著重更高幀率。",
+  "Standard (AMD FSR 3.1)": "標準 (AMD FSR 3.1)",
+  "HLX FSR 4 Full (4.1.2 · Best quality)": "HLX FSR 4 Full (4.1.2 · 最佳畫質)",
+  "HLX FSR 4 Lite (Max FPS)": "HLX FSR 4 Lite (更高 FPS)",
+  "Only when Upscaler is set to FSR.": "僅在超解析度設為 FSR 時可用。",
+  "HelixSR 3.4.1 Runtime Required": "需要 HelixSR 3.4.1 執行元件",
+  "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "一鍵下載經 SHA-256 驗證的 HelixSR 3.4.1（HLX FSR 4.1.2 Full 與 Lite）。",
+  "Install HelixSR": "安裝 HelixSR",
+  "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
 } satisfies Record<string, string>

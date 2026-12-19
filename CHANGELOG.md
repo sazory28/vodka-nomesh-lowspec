@@ -1,5 +1,15 @@
 # Changelog
 
+## LowSpec 1.2.0 - 1-click optional HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) integration
+
+- **1-click verified `HelixSR 3.4.1 (HLX FSR 4.1.2)` runtime in `Runtimes` (`Componentes`)**: downloads `HelixSR-3.4.1.zip` directly from upstream ([lonewolf0622/HelixSR](https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1)), verifies both the archive SHA-256 and each extracted file (`fsr-hlx/full/` and `fsr-hlx/lite/`), and keeps our GPLv3 ZIP clean (zero bundled HelixSR binaries).
+- **New `FSR Variant` selector (`Variante FSR`)** in **Settings → Upscaling & Frame Gen** (and Quick Settings on **Play** whenever FSR is selected), localized across all 12 launcher languages:
+  - **`Standard (AMD FSR 3.1)`** — default stock AMD FidelityFX 2.4.0 upscaler.
+  - **`HLX FSR 4 Full (4.1.2 · Best quality)`** — recommended for RDNA 1/2 and non-FSR-4 GPUs: sharp image quality, **+1.51 FPS global avg (`24.75 FPS`)**, **+1.58 FPS in dense city (`22.78` vs `21.20 FPS`)**, **p95 `49.99 ms`**, **p99 `56.11 ms`**, and **`0.03 %` stutters `>100 ms`** on RX 5600 XT 6 GB (`1104×624 → 1664×936`, FG OFF) vs Intel XeSS Quality.
+  - **`HLX FSR 4 Lite (Max FPS)`** — fastest dense-city upscaler on RDNA 1: **+2.61 FPS in dense city (`23.81` vs `21.20 FPS`, `−5.16 ms`)** and **`25.06 FPS` median**.
+- **Automatic loader synchronization & safe fallback**: when launching with `HLX FSR 4 Full` or `Lite`, `vodka-launcher.exe` automatically pairs the official AMD FidelityFX 2.4.0 loader/frame-gen DLLs inside `fsr-hlx/full/` or `fsr-hlx/lite/` and points `LARP_FSR_PATH` there — falling back safely to standard `fsr/` if HelixSR has not been installed yet. Clicking **Install HelixSR** automatically ensures AMD FidelityFX 2.4.0 is installed too.
+- **`vodka.exe` unchanged from `v1.1.0`/`v1.1.1`** (`SHA-256 88D04D07318B5B7CC45FCF035DB9BF4DCF9E902E4AEEEA7252B064EB46C50384`, **0 % shader cache invalidation**, no `Prepare Shaders` required on upgrade).
+
 ## LowSpec 1.1.1 - Fix 6 GB VRAM recommendation in PC Setup
 
 - **PC Setup (`Settings for your VRAM`)**: 6 GB VRAM GPUs (`5–6.9 GB`, e.g., RX 5600 XT / GTX 1060 / RTX 2060) now recommend and apply **Series S + Texture Detail −1 level** (`LowSpec 6 GB VRAM profile`) instead of warning to lower textures to `−2 levels` (both `−1` and `−2` are accepted as OK). Cards below 5 GB VRAM (4 GB) keep the `−2 levels` recommendation.

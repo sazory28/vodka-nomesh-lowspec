@@ -81,6 +81,7 @@ export interface LaunchOptions {
   lowspecMeshSlots: number
   lowspecStreamLargePct: number
   lowspecCopyCapPct: number
+  lowspecFsrVariant: 'standard' | 'hlx-full' | 'hlx-lite'
 }
 
 export interface Theme {

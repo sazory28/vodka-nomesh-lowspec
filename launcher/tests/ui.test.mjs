@@ -6,6 +6,7 @@ import {
   segmentedTitleControls, titleSwitchOff,
 } from '../src/controls.ts'
 import { setLanguage, t } from '../src/i18n.ts'
+import { runtimePlan } from '../src/runtimePlan.ts'
 
 // Vite resolves extensionless local modules. Keep the tests independent of Tauri.
 registerHooks({
@@ -121,4 +122,22 @@ test('first-person FOV includes default and every angle in both slider direction
   assert.equal(fovSlider(choices, '120', 'Default').pct, 100)
   assert.equal(fovSlider(choices, 'invalid', 'Default').index, 0)
   assert.equal(fovSetting(choices, 52), 'default')
+})
+
+test('runtimePlan includes HelixSR only when FSR uses an HLX variant', () => {
+  const pkgs = ['agility', 'sdl', 'fsr', 'helixsr', 'xess', 'dlss'].map(id => ({ id, status: 'Missing' }))
+  const amd = { vendorId: 0x1002, gpu: 'AMD Radeon RX 5600 XT' }
+  const base = { upscaler: 'fsr', generator: 'default', generation: 'off', rr: 'off', int8: false, unlocker: false }
+  assert.deepEqual(
+    runtimePlan(pkgs, amd, { ...base, fsrVariant: 'standard' }).recommended.map(p => p.id),
+    ['agility', 'sdl', 'fsr'],
+  )
+  assert.deepEqual(
+    runtimePlan(pkgs, amd, { ...base, fsrVariant: 'hlx-full' }).recommended.map(p => p.id),
+    ['agility', 'sdl', 'fsr', 'helixsr'],
+  )
+  assert.deepEqual(
+    runtimePlan(pkgs, amd, { ...base, upscaler: 'xess', fsrVariant: 'hlx-full' }).recommended.map(p => p.id),
+    ['agility', 'sdl', 'xess'],
+  )
 })

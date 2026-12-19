@@ -126,6 +126,7 @@ pub struct LaunchOptions {
     pub lowspec_mesh_slots: u8,
     pub lowspec_stream_large_pct: u8,
     pub lowspec_copy_cap_pct: u8,
+    pub lowspec_fsr_variant: String,
 }
 
 impl Default for LaunchOptions {
@@ -177,6 +178,7 @@ impl Default for LaunchOptions {
             lowspec_mesh_slots: 16,
             lowspec_stream_large_pct: 62,
             lowspec_copy_cap_pct: 45,
+            lowspec_fsr_variant: "standard".into(),
         }
     }
 }
@@ -436,6 +438,13 @@ impl Config {
         ensure!(
             (25..=85).contains(&options.lowspec_copy_cap_pct),
             "Copy queue VRAM cap must be between 25 and 85"
+        );
+        ensure!(
+            matches!(
+                options.lowspec_fsr_variant.as_str(),
+                "standard" | "hlx-full" | "hlx-lite"
+            ),
+            "Choose a supported FSR variant"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),

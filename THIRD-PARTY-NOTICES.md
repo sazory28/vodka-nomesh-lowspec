@@ -1,6 +1,6 @@
 # Third-Party Notices & Credits / Avisos de Terceros y Créditos
 
-**Vodka NoMesh LowSpec v1.1.1** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
+**Vodka NoMesh LowSpec v1.2.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
 
 ## Upstream Projects
 
@@ -19,11 +19,13 @@ See the `licenses/` directory for full license texts:
 
 ## Optional Downloaded Runtimes (via Launcher → Components / Runtimes)
 
-The launcher's built-in **Components** tab downloads official Microsoft, SDL, Intel, and AMD runtime DLLs directly from upstream hosts and verifies every file against hardcoded SHA-256 checksums:
+The launcher's built-in **Components** tab downloads official Microsoft, SDL, Intel, AMD, and optional community upscaler runtimes directly from their upstream release hosts and verifies every file against hardcoded SHA-256 checksums (none of these third-party binaries are bundled inside the Vodka NoMesh LowSpec ZIP):
 - Direct3D 12 Agility SDK 1.620.2 (Microsoft)
 - SDL3 3.4.20 (libsdl.org)
 - Intel XeSS 3.0.2 (Intel)
-- AMD FidelityFX FSR / NVIDIA DLSS / Streamline (optional)
+- AMD FidelityFX 2.4.0 (AMD, MIT)
+- **HelixSR 3.4.1 (`HLX FSR 4.1.2 Full & Lite`)** — optional download directly from [lonewolf0622/HelixSR](https://github.com/lonewolf0622/HelixSR) under the HelixSR Freeware License (not bundled in this package; verified by archive and per-file SHA-256)
+- NVIDIA DLSS / Streamline / MFG-Unlocker (optional, for GeForce RTX)
 
 ## Important Legal Notice
 

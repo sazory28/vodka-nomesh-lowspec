@@ -20,6 +20,7 @@ interface Selection {
   rr: string
   int8: boolean
   unlocker: boolean
+  fsrVariant?: string
 }
 
 export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection) {
@@ -32,6 +33,9 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
   const fg = provider(selected.generator)
   const wanted = new Set(['agility', 'sdl'])
   if (up !== 'off') wanted.add(up)
+  if (up === 'fsr' && selected.fsrVariant && selected.fsrVariant !== 'standard') {
+    wanted.add('helixsr')
+  }
   if (up === 'dlss') {
     if (selected.rr === 'on') wanted.add('dlss-rr')
     if (selected.int8) wanted.add('dlss-int8')

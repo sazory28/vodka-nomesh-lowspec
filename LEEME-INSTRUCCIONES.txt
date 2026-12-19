@@ -1,5 +1,5 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.1.1
+  VODKA NOMESH LOWSPEC v1.2.0
   Base: VODKA NoMesh 0.8.6 + backports de VODKA 0.7.2-0.7.7 y Legacy 0.8.7-0.8.8
   Edicion optimizada para GPUs de 4-8 GB VRAM y tarjetas sin Mesh Shaders
   Compatible con AMD Radeon RX (5500/5600/5700...) y NVIDIA GTX/RTX (1060/1660/2060...)
@@ -8,20 +8,21 @@
 
 IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
 ------------------------------------------------------
-- Incluye: vodka-launcher.exe (v1.1.1), vodka.exe (motor LowSpec v1.1.0),
+- Incluye: vodka-launcher.exe (v1.2.0), vodka.exe (motor LowSpec v1.1.0),
   la carpeta shader-replace/ (278 archivos verificados), licencias y
   sumas de verificacion SHA-256.
 - NO incluye el juego (game_scarlett_master.exe), partidas guardadas
   (data\), cache de shaders (cache\), mods (mods\), controles
-  (bindings.ini) ni ajustes del launcher (launcher-config.json).
+  (bindings.ini), ajustes del launcher (launcher-config.json) ni DLLs
+  de terceros (se descargan verificadas en 1 clic desde "Componentes").
   Debes tener tu propia copia del juego en tu PC.
 
 
-COMO ACTUALIZAR DESDE v1.0.0 / v1.1.0 SIN PERDER TUS PARTIDAS NI TU CACHE
--------------------------------------------------------------------------
-Si ya tenias VODKA NoMesh LowSpec v1.0.0 o v1.1.0 instalado, actualizar a
-v1.1.1 es completamente seguro y NO borra tus partidas, ajustes, fotos,
-mods ni tu cache de shaders:
+COMO ACTUALIZAR DESDE v1.0.0 / v1.1.0 / v1.1.1 SIN PERDER PARTIDAS NI CACHE
+---------------------------------------------------------------------------
+Si ya tenias VODKA NoMesh LowSpec instalado, actualizar a v1.2.0 es
+completamente seguro y NO borra tus partidas, ajustes, fotos, mods ni tu
+cache de shaders:
 
   PASO 0 — CIERRA TODO Y HAZ UN RESPALDO RAPIDO (RECOMENDADO)
     1. Cierra por completo GTA 6 y vodka-launcher.exe.
@@ -31,30 +32,30 @@ mods ni tu cache de shaders:
        (data\settings.ini).
 
   OPCION A — ACTUALIZAR ENCIMA DE TU CARPETA ACTUAL (RECOMENDADA)
-    El ZIP de v1.1.1 NUNCA contiene ni sobrescribe:
+    El ZIP de v1.2.0 NUNCA contiene ni sobrescribe:
       - data\               (tus partidas, settings.ini y fotos PNG)
       - cache\              (tu cache de shaders y pipelines ya compilados)
       - mods\               (tus mods instalados)
       - launcher-config.json y bindings.ini (tu configuracion y controles)
-      - D3D12\, xess\, fsr\, dittosr\, SDL3.dll (tus runtimes descargados)
+      - D3D12\, xess\, fsr\, fsr-hlx\, dittosr\, SDL3.dll (tus runtimes)
 
     Pasos:
     1. Abre tu carpeta actual de Vodka-NoMesh-LowSpec.
     2. Borra UNICAMENTE la carpeta "shader-replace\" antigua (para evitar
        mezclar archivos de versiones viejas). NO borres ninguna otra carpeta.
-    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.1.1-win64.zip
+    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.2.0-win64.zip
        dentro de esa misma carpeta y acepta "Reemplazar archivos".
     4. Abre vodka-launcher.exe y pulsa "Jugar" directamente.
-       - NO necesitas volver a ejecutar "Preparar shaders": v1.1.1 tiene
-         0 % de invalidacion de cache VSH2 respecto a v1.0.0/v1.1.0 y
+       - NO necesitas volver a ejecutar "Preparar shaders": v1.2.0 mantiene
+         0 % de invalidacion de cache VSH2 respecto a v1.0.0/v1.1.x y
          reutiliza todos tus shaders traducidos.
 
   OPCION B — INSTALACION LIMPIA EN CARPETA NUEVA CONSERVANDO TODO
-    1. Extrae vodka-nomesh-lowspec-v1.1.1-win64.zip en una carpeta nueva
-       (por ejemplo C:\VodkaLowSpec-1.1\).
+    1. Extrae vodka-nomesh-lowspec-v1.2.0-win64.zip en una carpeta nueva
+       (por ejemplo C:\VodkaLowSpec-1.2\).
     2. Copia desde tu carpeta anterior:
-       - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, SDL3.dll
-         si no quieres volver a descargarlos en "Componentes").
+       - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, fsr-hlx\,
+         SDL3.dll si no quieres volver a descargarlos en "Componentes").
        - Archivos: launcher-config.json y bindings.ini.
        (Tambien puedes usar el importador integrado en Ajustes -> Juego y
        rutas para traer partidas desde otra carpeta.)
@@ -62,29 +63,50 @@ mods ni tu cache de shaders:
        y pulsa "Jugar".
 
 
-NOVEDADES PRINCIPALES DE v1.1.1 (sobre v1.1.0)
-----------------------------------------------
-- Correccion en "Configuracion del PC -> Ajustes para tu VRAM": las
-  tarjetas de 6 GB VRAM ahora recomiendan y aplican detalle de texturas
-  "-1 nivel" (perfil LowSpec 6 GB) en vez de "-2 niveles", conservando
-  la nitidez de personajes y mundo. "-2 niveles" se mantiene solo para
-  tarjetas de 4 GB VRAM (< 5 GB).
-- Menos VRAM y RAM en tarjetas de 4-8 GB (-376 a -468 MB VRAM y hasta
-  -1,241 MB RAM medidos en RX 5600 XT 6 GB) gracias al techo dinamico de
-  texturas, bloques iniciales de 32 MiB y reciclaje automatico de slabs.
-- Mas estabilidad y menos tirones (+34.6 % en 1 % low y -56 % tirones
-  >100 ms): elision de ~28,930 root bindings/frame en mesh_emu, cache
-  persistente ZLIB de dstorage (8 GiB), audio SIMD (AVX2/SSE2 en XMA,
-  DSP reverb y Opus), diario anti-crash de PSO en AMD y guardas legacy.
-- Modo Foto en PNG a resolucion completa: al tomar una foto dentro del
-  juego (camara del telefono / Modo Foto), se exporta automaticamente un
-  PNG SDR limpio en "data\screenshots\photo-*.png". Corrige ademas el
-  formato en pantallas no-16:9.
-- Controles mejorados: sensibilidad y curvas independientes para stick
-  izquierdo y derecho (Ajustes -> Controles y menu F10) + soporte para
-  botones del raton intercambiados (zurdos).
-- Configuracion del PC mejorada: deteccion real en vivo de HAGS (WDDM)
-  y visualizacion de la version exacta del controlador por GPU.
+NOVEDAD DE v1.2.0: HELIXSR 3.4.1 (HLX FSR 4.1.2 FULL Y LITE) EN 1 CLIC
+----------------------------------------------------------------------
+¿Para que sirve?
+  HelixSR (https://github.com/lonewolf0622/HelixSR) ejecuta el modelo de
+  reescalado IA FSR 4.1.2 mediante computo FP16 nativo en tarjetas que NO
+  tienen soporte oficial de FSR 4 ni instrucciones DP4a/XMX (como AMD
+  RDNA 1 / RX 5500-5700 XT, RDNA 2 / RX 6000 y NVIDIA GTX 10/16).
+  En la RX 5600 XT 6 GB reduce el coste del escalador frente a Intel XeSS
+  Calidad, ganando mas FPS en ciudad densa y mejorando los tiempos p95/p99
+  con excelente nitidez y menos tirones.
+
+¿Que variante elegir?
+  - HLX FSR 4 Full (4.1.2 · Mejor calidad) [RECOMENDADA]:
+      Mejor definicion de bordes, follaje y detalles finos. En pruebas
+      reales en RX 5600 XT 6 GB (1664x936, Calidad 1104x624, FG OFF):
+      24.75 FPS promedio (+1.51 FPS frente a XeSS), +1.58 FPS en ciudad
+      densa, p95 49.99 ms, p99 56.11 ms y solo 0.03 % tirones >100 ms.
+  - HLX FSR 4 Lite (Mas FPS):
+      Prioriza la mayor ganancia en ciudad densa (+2.61 FPS / -5.16 ms
+      frente a XeSS, mediana 25.06 FPS) con imagen muy similar.
+  - Estandar (AMD FSR 3.1):
+      Mantiene el reescalador oficial AMD FidelityFX 2.4.0 sin cambios.
+
+Como activarlo en 1 clic (sin copiar DLLs a mano):
+  1. En "Jugar" o en "Ajustes -> Reescalado y generacion de fotogramas":
+     - Selecciona Reescalado: "FSR" (y modo "Calidad", nitidez ~0.5).
+     - En "Variante FSR", elige "HLX FSR 4 Full (4.1.2 · Mejor calidad)"
+       o "HLX FSR 4 Lite (Mas FPS)".
+  2. Pulsa el boton "Instalar HelixSR" que aparecera en pantalla (o ve a
+     "Componentes" y pulsa "Instalar" en "HelixSR 3.4.1").
+     El launcher descarga el ZIP oficial directo desde GitHub, verifica el
+     SHA-256 del paquete y de cada archivo, asegura que AMD FidelityFX
+     2.4.0 este instalado y configura todo automaticamente en fsr-hlx\.
+  3. Pulsa "Jugar". Puedes cambiar entre Full, Lite, Estandar o XeSS en
+     cualquier momento desde los ajustes del launcher.
+
+
+RECOMENDACION EXTRA CONTRA TIRONES AL RECORRER EL MAPA
+------------------------------------------------------
+  Si notas tirones breves al entrar a zonas nuevas del mapa (compilacion
+  de pipelines en vivo), ve a:
+    Ajustes -> Avanzado -> Preparacion de shaders -> "Completo (Full)"
+  y ejecuta "Preparar shaders" una sola vez. Tarda mas al inicio, pero
+  elimina la mayoria de picos de compilacion durante la conduccion.
 
 
 SEGURIDAD: AVISO DE WINDOWS SMARTSCREEN Y VERIFICACION SHA-256
@@ -126,10 +148,9 @@ PASO 3 — REVISA "CONFIGURACION DEL PC" (MUY RECOMENDADO)
   - Resizable BAR / SAM: si sale "Desactivado", activarlo en la BIOS
     (Above 4G Decoding = Enabled + Re-Size BAR Support = Enabled) da un
     salto enorme en estabilidad y reduce tirones en tarjetas de 6 GB VRAM.
-    (Consulta el manual de tu placa base; en muchos equipos requiere modo
-    UEFI sin CSM.)
-  - HAGS (Programacion de GPU acelerada por hardware) y version de driver:
-    v1.1.0 consulta el estado real del controlador WDDM directamente.
+  - Ajustes para tu VRAM: en 6 GB recomienda texturas "-1 nivel" (perfil
+    LowSpec 6 GB); en 4 GB recomienda "-2 niveles".
+  - HAGS y version de driver: consulta el estado real del controlador WDDM.
   - GPU de alto rendimiento (si tu PC tiene graficos integrados + dedicada).
 
 PASO 4 — INSTALA LOS COMPONENTES VERIFICADOS ("COMPONENTES")
@@ -137,36 +158,35 @@ PASO 4 — INSTALA LOS COMPONENTES VERIFICADOS ("COMPONENTES")
   "Instalar recomendados". El launcher descargara y verificara por SHA-256:
   - Direct3D 12 Agility SDK 1.620.2
   - SDL3 3.4.20
-  - Intel XeSS 3.0.2 (funciona tanto en AMD como en NVIDIA y mejora mucho
-    la nitidez en el perfil Equilibrado 6 GB)
+  - Intel XeSS 3.0.2 (perfil Equilibrado 6 GB por defecto)
+  - Opcional en 1 clic: AMD FidelityFX 2.4.0 + HelixSR 3.4.1 (HLX FSR 4.1.2
+    Full y Lite) si quieres usar el reescalado FSR 4 en GPUs RDNA 1/2 o GTX.
   (Si usas NVIDIA RTX, tambien puedes instalar DLSS desde esa misma pestana.)
 
 PASO 5 — PREPARA LOS SHADERS ANTES DE JUGAR ("PREPARAR SHADERS")
   MUY IMPORTANTE (solo en instalacion nueva): antes de pulsar "Jugar" por
-  primera vez, pulsa el boton "Preparar shaders" en la esquina inferior
-  derecha.
-  - Que hace: escanea los archivos del juego, traduce los shaders a DXIL y
-    construye la cache local en la carpeta cache\.
-  - Cuanto tarda: el escaneo inicial tarda 1-2 minutos y la traduccion
-    completa varios minutos segun tu CPU. NO lo cierres si parece lento:
-    puedes ver el progreso en tiempo real en la pantalla de Inicio o Consola.
-  - Solo se hace una vez (o tras actualizar el controlador de video).
-    Si vienes de v1.0.0, NO hace falta repetir este paso.
+  primera vez, pulsa "Preparar shaders" en la esquina inferior derecha.
+  - Traduce los shaders a DXIL y construye la cache local en cache\.
+  - Si prefieres eliminar casi todos los tirones de carga en mundo abierto,
+    cambia antes "Preparacion de shaders" a "Completo (Full)" en Ajustes ->
+    Avanzado.
+  - NO cierres el launcher mientras prepara shaders. Solo se hace una vez
+    (o tras actualizar el controlador de video).
 
 PASO 6 — ELIGE TU PERFIL LOWSPEC Y PULSA "JUGAR"
-  En la pantalla "Jugar" tienes 4 perfiles en 1 clic (todos universales
-  para AMD y NVIDIA):
+  En la pantalla "Jugar" tienes 4 perfiles en 1 clic (universales para AMD
+  y NVIDIA):
 
   1. Equilibrado · 6 GB (RECOMENDADO)
-     Base ganadora probada en RX 5600 XT 6 GB: 1664x936, XeSS Calidad
-     (1104x624), FG desactivado, texturas -1, distancia 80 %, multitud/
-     trafico 65 % + todas las optimizaciones LowSpec sin perdida visual.
-     (23-29 FPS reales en mundo abierto, 0 % tirones >200 ms con ReBAR.)
+     Base probada en RX 5600 XT 6 GB: 1664x936, XeSS Calidad (1104x624),
+     FG desactivado, texturas -1, distancia 80 %, multitud/trafico 65 % +
+     optimizaciones LowSpec sin perdida visual.
+     (Tip v1.2.0: cambia Reescalado a FSR + Variante "HLX FSR 4 Full" para
+     ganar +1.5 a +2.6 FPS extra y mejores p95/p99 en RDNA 1/2 y GTX.)
 
   2. Maximo rendimiento
-     Cambia a escala rapida (FSR Equilibrado) y baja ligeramente multitud y
-     trafico (50 %) para rascar FPS nativos extra en GTX 1060 / 1650 /
-     RX 5500-5600 XT.
+     Escala rapida (FSR Equilibrado) y menos multitud/trafico (50 %) para
+     rascar FPS nativos extra en GTX 1060 / 1650 / RX 5500-5600 XT.
 
   3. Calidad visual (8 GB+)
      Para tarjetas de 8 GB VRAM o mas (RX 5700, GTX 1070/1080, RTX):
@@ -179,25 +199,13 @@ PASO 6 — ELIGE TU PERFIL LOWSPEC Y PULSA "JUGAR"
   SOBRE GENERACION DE FOTOGRAMAS (FG):
   Viene DESACTIVADA por defecto porque en tarjetas de 6 GB VRAM sin Mesh
   Shaders suele consumir memoria extra y empeorar la fluidez cuando los FPS
-  base estan cerca de 20-25. Si tienes 8 GB+ o quieres probarla, puedes
-  activar 2x / 3x / 4x justo debajo en la misma pantalla "Jugar".
+  base estan cerca de 20-25.
 
   BOTON "RESTABLECER RECOMENDADOS":
-  Experimenta sin miedo en Ajustes (Graficos, Reescalado, Avanzado o las
-  65 opciones experimentales). Si tocas algo que empeora el rendimiento o
-  la imagen, pulsa "Restablecer recomendados" en la pantalla "Jugar" y
-  TODOS los ajustes graficos y del motor volveran a tu base recomendada
+  Experimenta sin miedo en Ajustes. Si tocas algo que empeora el rendimiento
+  o la imagen, pulsa "Restablecer recomendados" en la pantalla "Jugar" y
+  TODOS los ajustes graficos y del motor volveran a la base recomendada
   sin tocar tus partidas guardadas, controles, mods ni rutas.
-
-
-QUE ESPERAR EN LA PRIMERA CARGA (PIPELINES)
--------------------------------------------
-- La primera vez que entras al mundo despues de preparar shaders, el juego
-  compilara pipelines D3D12 en segundo plano (veras una barra de progreso
-  arriba). Esta primera carga puede demorar unos minutos y producir tirones
-  breves al recorrer una zona nueva por primera vez.
-- Es completamente normal: conforme juegas y se guarda la cache, la
-  segunda sesion cargara mucho mas rapido y sera muchisimo mas fluida.
 
 
 SOLUCION RAPIDA DE PROBLEMAS
@@ -211,5 +219,6 @@ SOLUCION RAPIDA DE PROBLEMAS
 - Si el juego falla (0x887A0006 / crash):
   Activa "Detalles de fallos de la GPU" en Ajustes -> Avanzado, reproduce
   el fallo y revisa los logs en Consola -> "Abrir carpeta de registros".
-- Creditos: basado en VODKA (skuza), VODKA NoMesh / Legacy (cgz12345) y
-  LARP. Licencia GNU GPLv3 (ver LICENSE y THIRD-PARTY-NOTICES.md).
+- Creditos: basado en VODKA (skuza), VODKA NoMesh / Legacy (cgz12345),
+  LARP, e integracion opcional verificada de HelixSR (lonewolf0622/HelixSR).
+  Licencia GNU GPLv3 (ver LICENSE y THIRD-PARTY-NOTICES.md).

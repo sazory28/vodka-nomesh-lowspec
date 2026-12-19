@@ -229,6 +229,52 @@ fn resolve_runtime_dir(
         .find(|dir| dir.join(marker).is_file())
 }
 
+fn sync_file_if_missing(src: &Path, dst: &Path) {
+    if src.is_file() && !dst.is_file() {
+        let _ = fs::copy(src, dst);
+    }
+}
+
+/// Resolves `LARP_FSR_PATH`, switching to `fsr-hlx/full` or `fsr-hlx/lite` when
+/// selected and verified beside the official AMD FidelityFX loader DLLs.
+fn resolve_fsr_dir(root: &Path, game_dir: &Path, variant: &str) -> PathBuf {
+    let stock = resolve_runtime_dir(
+        root,
+        game_dir,
+        "fsr",
+        "amd_fidelityfx_loader_dx12.dll",
+    )
+    .unwrap_or_else(|| root.join("fsr"));
+    let sub = match variant {
+        "hlx-full" => "full",
+        "hlx-lite" => "lite",
+        _ => return stock,
+    };
+    let hlx_dir = root.join("fsr-hlx").join(sub);
+    if !hlx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file() {
+        return stock;
+    }
+    sync_file_if_missing(
+        &stock.join("amd_fidelityfx_loader_dx12.dll"),
+        &hlx_dir.join("amd_fidelityfx_loader_dx12.dll"),
+    );
+    sync_file_if_missing(
+        &stock.join("amd_fidelityfx_framegeneration_dx12.dll"),
+        &hlx_dir.join("amd_fidelityfx_framegeneration_dx12.dll"),
+    );
+    if sub == "lite" {
+        sync_file_if_missing(
+            &stock.join("amd_fidelityfx_upscaler_dx12.dll"),
+            &hlx_dir.join("amd_fidelityfx_upscaler_dx12.original.dll"),
+        );
+    }
+    if hlx_dir.join("amd_fidelityfx_loader_dx12.dll").is_file() {
+        hlx_dir
+    } else {
+        stock
+    }
+}
+
 fn resolve_mfg_unlocker(
     root: &Path,
     game_dir: &Path,
@@ -546,13 +592,7 @@ fn prepare_command_for_adapter(
     // The offline host skips presentation plugins and the title's mod loader.
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
-    let fsr_dir = resolve_runtime_dir(
-        root,
-        &paths.game_dir,
-        "fsr",
-        "amd_fidelityfx_loader_dx12.dll",
-    )
-    .unwrap_or_else(|| root.join("fsr"));
+    let fsr_dir = resolve_fsr_dir(root, &paths.game_dir, &launch.lowspec_fsr_variant);
     let xess_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess.dll")
         .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll"))
         .unwrap_or_else(|| root.join("xess"));
@@ -3783,5 +3823,47 @@ mod tests {
         assert_eq!(child_env(&child, "LARP_MESH_ROOT_DELTA"), None);
         assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), None);
         assert_eq!(child_env(&child, "LARP_AMBIENT_PROBE_GRID"), None);
+    }
+
+    #[test]
+    fn resolve_fsr_dir_switches_hlx_variants_and_falls_back_safely() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let game = root.join("game");
+        let stock = root.join("fsr");
+        fs::create_dir_all(&stock).unwrap();
+        fs::write(stock.join("amd_fidelityfx_loader_dx12.dll"), b"loader").unwrap();
+        fs::write(stock.join("amd_fidelityfx_upscaler_dx12.dll"), b"stock-up").unwrap();
+        fs::write(stock.join("amd_fidelityfx_framegeneration_dx12.dll"), b"fg").unwrap();
+
+        // Standard uses stock fsr/.
+        assert_eq!(resolve_fsr_dir(root, &game, "standard"), stock);
+        // Missing HelixSR falls back safely to stock fsr/.
+        assert_eq!(resolve_fsr_dir(root, &game, "hlx-full"), stock);
+
+        // Installed HLX Full syncs loader + FG and switches LARP_FSR_PATH.
+        let full = root.join("fsr-hlx").join("full");
+        fs::create_dir_all(&full).unwrap();
+        fs::write(full.join("amd_fidelityfx_upscaler_dx12.dll"), b"hlx-full").unwrap();
+        fs::write(full.join("hlx_fsr4.ini"), b"[FSR4]").unwrap();
+        assert_eq!(resolve_fsr_dir(root, &game, "hlx-full"), full);
+        assert_eq!(fs::read(full.join("amd_fidelityfx_loader_dx12.dll")).unwrap(), b"loader");
+        assert_eq!(fs::read(full.join("amd_fidelityfx_framegeneration_dx12.dll")).unwrap(), b"fg");
+        assert!(!full.join("amd_fidelityfx_upscaler_dx12.original.dll").exists());
+
+        // Installed HLX Lite also syncs amd_fidelityfx_upscaler_dx12.original.dll.
+        let lite = root.join("fsr-hlx").join("lite");
+        fs::create_dir_all(&lite).unwrap();
+        fs::write(lite.join("amd_fidelityfx_upscaler_dx12.dll"), b"hlx-lite").unwrap();
+        assert_eq!(resolve_fsr_dir(root, &game, "hlx-lite"), lite);
+        assert_eq!(fs::read(lite.join("amd_fidelityfx_loader_dx12.dll")).unwrap(), b"loader");
+        assert_eq!(fs::read(lite.join("amd_fidelityfx_framegeneration_dx12.dll")).unwrap(), b"fg");
+        assert_eq!(fs::read(lite.join("amd_fidelityfx_upscaler_dx12.original.dll")).unwrap(), b"stock-up");
+
+        // Verified end-to-end in prepare_command.
+        let mut cfg = shader_config(root);
+        cfg.launch.lowspec_fsr_variant = "hlx-full".into();
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_FSR_PATH"), Some(full.as_os_str()));
     }
 }

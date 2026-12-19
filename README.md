@@ -1,85 +1,87 @@
-# VODKA NoMesh LowSpec `v1.1.1`
+# VODKA NoMesh LowSpec `v1.2.0`
 
 **Edición optimizada de VODKA NoMesh para GPUs de 4–8 GB VRAM y tarjetas sin Mesh Shaders (AMD Radeon RX y NVIDIA GeForce GTX/RTX)**
 *Optimized VODKA NoMesh edition for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (AMD Radeon RX & NVIDIA GeForce GTX/RTX)*
 
 > Basado en **VODKA NoMesh `v0.8.6`** ([cgz12345/larp-nomesh-patch](https://github.com/cgz12345/larp-nomesh-patch)) con backports selectivos de **VODKA `v0.7.2–v0.7.7`** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) y **VODKA Legacy `v0.8.7–v0.8.8`** ([cgz12345/vodka-legacy](https://github.com/cgz12345/vodka-legacy)) bajo licencia **GNU GPLv3**.
-> **Este repositorio y sus lanzamientos NO contienen archivos del juego, ejecutables del título (`game_scarlett_master.exe`), partidas guardadas ni cachés de shaders.**
+> **Este repositorio y sus lanzamientos NO contienen archivos del juego, ejecutables del título (`game_scarlett_master.exe`), partidas guardadas, cachés de shaders ni DLLs propietarias de terceros.**
 
 ---
 
-## Español — Novedades `v1.1.1`, actualización segura y guía rápida
+## Español — Novedades `v1.2.0`, HelixSR (FSR 4.1.2) y guía rápida
 
-> **Parche `v1.1.1`:** corrige el aviso de **`Configuración del PC → Ajustes para tu VRAM`** en tarjetas de **6 GB VRAM** para que recomiende y aplique **texturas `−1 nivel`** (perfil LowSpec de 6 GB) en lugar de pedir `−2 niveles`, conservando la nitidez del personaje y del mundo (`−2 niveles` se mantiene solo para tarjetas de **4 GB VRAM**). El motor `vodka.exe` y el caché de shaders permanecen 100 % idénticos a `v1.1.0`.
+### Novedad principal `v1.2.0`: Integración opcional en 1 clic de `HelixSR 3.4.1 (HLX FSR 4.1.2 Full y Lite)`
 
-### Resultados reales medidos en hardware (`v1.0.0` vs `v1.1.0`)
-Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** con exactamente la misma configuración (`1664×936`, XeSS Calidad, FG OFF, texturas −1, distancia 75 %, multitud/tráfico 65 %, sombras `far`):
+**¿Qué es y para qué sirve?**
+[HelixSR](https://github.com/lonewolf0622/HelixSR) ejecuta el modelo de reescalado IA **FSR 4.1.2** mediante cómputo **FP16 nativo** en tarjetas gráficas que **no** tienen soporte oficial de FSR 4 ni instrucciones DP4a/XMX — ideal para **AMD Radeon RDNA 1 (`RX 5500 / 5600 / 5700 XT`), RDNA 2 (`RX 6000`) y NVIDIA GTX 10/16**. En la RX 5600 XT 6 GB sustituye el coste elevado del fallback de Intel XeSS, logrando **más FPS en ciudad densa, menor latencia `p95`/`p99` y excelente nitidez visual**.
 
-| Métrica (RX 5600 XT 6 GB, mismos ajustes) | LowSpec `v1.0.0` | **LowSpec `v1.1.0`** | Diferencia |
+> **Licencia y seguridad:** los archivos de `HelixSR` **NO** se empaquetan dentro del ZIP de VODKA NoMesh LowSpec. El launcher los descarga bajo demanda en 1 clic directamente desde el lanzamiento oficial de [lonewolf0622/HelixSR (`v3.4.1`)](https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1), verifica tanto el **SHA-256 del ZIP completo** como el de **cada archivo extraído** (`fsr-hlx\full\` y `fsr-hlx\lite\`), y enlaza automáticamente las DLL oficiales de `AMD FidelityFX 2.4.0`.
+
+#### Comparativa real medida en hardware (`RX 5600 XT 6 GB`, mismos ajustes)
+Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** (`1664×936`, reescalado **Calidad `1104×624`**, nitidez `0.5`, **FG OFF**, texturas `−1`, distancia `75 %`, multitud/tráfico `65 %`, sombras `far`):
+
+| Métrica (RX 5600 XT 6 GB, mismos ajustes) | Intel XeSS Calidad (`v1.1.0`) | `HLX FSR 4 Lite` | **`HLX FSR 4 Full (4.1.2)`** *(Recomendada)* |
 | :--- | :---: | :---: | :---: |
-| FPS promedio global | 22.40 FPS (`44.65 ms`) | **23.24 FPS (`43.03 ms`)** | **+0.84 FPS (`−1.62 ms`)** |
-| **1 % Low global (fluidez real)** | 8.18 FPS | **11.01 FPS** | **+34.6 % (+2.83 FPS)** |
-| Frametime p99 | 64.29 ms | **58.94 ms** | **−5.35 ms** |
-| Tirones `>100 ms` | 0.16 % | **0.07 %** | **−56 % menos tirones** |
-| Tirones `>200 ms` en mundo abierto | — | **0.00 %** | Sin congelamientos |
-| Mundo abierto (ciudad y recorrido) | 20.98–21.08 FPS | **24.35–25.17 FPS** | **1 % low `14.20 → 18.52 FPS`** |
-| **VRAM en uso** | 5,228 MB | **4,760–4,852 MB** | **−376 a −468 MB VRAM** |
-| **RAM del proceso (commit)** | 15,592 MB | **14,351–14,715 MB** | **−877 a −1,241 MB RAM** |
-| Invalidación de caché de shaders (`VSH2`) | — | **0 %** (`19,109` reutilizados) | **Sin re-preparar shaders** |
+| **FPS promedio global** | 23.24 FPS (`43.03 ms`) | 24.30 FPS (`41.15 ms`) | **24.75 FPS (`40.41 ms`)** (`+1.51 FPS`) |
+| **Mediana FPS** | — | **25.06 FPS** | **24.87 FPS** |
+| **Ciudad densa (`6000–7499 draws`)** | 21.20 FPS (`47.17 ms`) | **23.81 FPS (`+2.61 FPS`)** | **22.78 FPS (`+1.58 FPS`)** |
+| **Mundo abierto medio (`4500–5999 draws`)** | 23.10 FPS (`43.29 ms`) | **24.57 FPS (`+1.47 FPS`)** | 23.88 FPS (picos `27.5`) |
+| **Zonas abiertas (`3000–4499 draws`)** | — | 26.60 FPS | **26.84 FPS** (picos `29.2`) |
+| **Frametime `p95` / `p99`** | — / `58.94 ms` | `51.80 ms` / `61.18 ms` | **`49.99 ms` / `56.11 ms`** *(récord)* |
+| **Tirones `>100 ms` / `>200 ms`** | `0.07 %` / `0.00 %` | `0.15 %` / `0.05 %` | **`0.03 %` / `0.01 %`** *(récord)* |
+| **VRAM en uso** | `4,760–4,852 MB` | `5,035–5,125 MB` | **`4,680–5,172 MB`** |
 
-*(Frente a VODKA NoMesh `0.8.6` base en la misma RX 5600 XT, LowSpec ya sumaba +3 FPS en ciudad densa, −84.6 % barreras `scoped_barriers` en `mesh_emu` y la corrección del terreno/arena negra en AMD RDNA1.)*
+#### ¿Qué variante elegir y cómo activarla en 1 clic?
+- **`HLX FSR 4 Full (4.1.2 · Mejor calidad)`** *(Recomendada)*: la mejor nitidez en bordes, follaje y detalle fino junto con los mejores `p95`/`p99` y la menor tasa de tirones (`0.03 % >100 ms`).
+- **`HLX FSR 4 Lite (Más FPS)`**: máxima ganancia en ciudad muy congestionada (`+2.61 FPS` / `−5.16 ms` frente a XeSS) con calidad visual muy similar.
+- **`Estándar (AMD FSR 3.1)`**: mantiene el reescalador oficial de AMD FidelityFX 2.4.0 por defecto.
 
-### Qué trae `v1.1.0`
-- **Gestión avanzada de VRAM para 4–8 GB** *(backport `VODKA 0.7.2–0.7.7` + `Legacy 0.8.7–0.8.8`)*: bloques iniciales de texturas de 32 MiB en budgets ajustados, techo dinámico `tex_cap` (`2/3` del presupuesto), reciclaje automático de fragmentos en `ownedslab`, mejoras en `sparse`/`pager`/`shadow` y recarga segura del terreno cercano.
-- **Estabilidad y protección anti-crash**: endurecimiento de transiciones de copia/barreras en GPUs Legacy, omisión de preparaciones anidadas (`#3028`) y **diario de recuperación de PSO en AMD** (`#3182`) para evitar bloqueos de arranque en drivers Radeon.
-- **CPU, streaming y audio SIMD**:
-  - **Elisión de root bindings en `mesh_emu`** (~28,930 bindings redundantes ahorrados por frame en RX 5600 XT).
-  - **Caché persistente ZLIB en `dstorage`** (hasta 8 GiB, escritura agrupada de 256 KiB y desalojo fuera del lock) para reducir tirones de carga al conducir rápido.
-  - **Audio acelerado por SIMD**: reverb DSP en AVX2+FMA, IMDCT RTCD en `larp-opus` y decodificador XMA en AVX2/SSE2 (con corrección `#1020`).
-- **Modo Foto en PNG a resolución completa (`#1756`) y corrección no-16:9 (`RDNA #118`)**: al sacar fotos dentro del juego se exportan automáticamente como PNG SDR limpios en `data\screenshots\photo-*.png`.
-- **Controles y Launcher `v1.1.0`**:
-  - Sensibilidad y curvas cuadráticas independientes para **stick izquierdo y stick derecho** (`#2812`, en `Ajustes → Controles` y menú `F10`) + soporte para **botones del ratón intercambiados (zurdos)** (`#1994`).
-  - Detección en vivo de **HAGS** vía WDDM y **versión exacta del controlador por GPU** en `Configuración del PC`.
-  - Mantiene el **100 % de LowSpec `v1.0.0`** (4 perfiles en 1 clic, `Restablecer recomendados` total, detector `Resizable BAR / SAM`, `Preparar shaders` sincronizado con `LARP_AMD_FAST_FP` y todas las pestañas oficiales de VODKA en 12 idiomas).
+**Pasos (sin copiar DLLs a mano):**
+1. En **`Jugar`** o en **`Ajustes → Reescalado y generación de fotogramas`**, elige **Reescalado: `FSR`** (modo **`Calidad`**, nitidez `0.5`) y selecciona en **`Variante FSR`** la opción **`HLX FSR 4 Full`** o **`HLX FSR 4 Lite`**.
+2. Pulsa el botón **`Instalar HelixSR`** que aparece en pantalla (o ve a **`Componentes`** y pulsa **`Instalar`** en **`HelixSR 3.4.1 (HLX FSR 4.1.2)`**). El launcher descarga, verifica por SHA-256 y asegura automáticamente `AMD FidelityFX 2.4.0` + `HelixSR`.
+3. Pulsa **`Jugar`**. Puedes alternar libremente entre **`HLX FSR 4 Full`**, **`HLX FSR 4 Lite`**, **`Estándar (FSR 3.1)`** o **`XeSS`** cuando quieras (si `HelixSR` no está instalado aún, el launcher hace fallback seguro a `FSR 3.1` estándar sin crashear).
+
+> **Tip recomendado contra tirones al conducir por zonas nuevas:** si notas micro-pausas al recorrer el mapa por compilación de pipelines en vivo, cambia **`Ajustes → Avanzado → Preparación de shaders`** a **`Completo (Full)`** y ejecuta **`Preparar shaders`** una sola vez.
 
 ---
 
-### Cómo actualizar desde `v1.0.0` o `v1.1.0` sin perder tus partidas ni tu caché
+### Base incluida de `v1.1.0` / `v1.1.1` (motor `vodka.exe` sin cambios, 0 % invalidación de caché)
+- **Gestión avanzada de VRAM para 4–8 GB** (`−376 a −468 MB VRAM` y `−877 a −1,241 MB RAM` frente a `v1.0.0`): bloques iniciales de texturas de 32 MiB, techo dinámico `tex_cap` (`2/3`), reciclaje de fragmentos en `ownedslab`, recarga segura del terreno cercano y corrección de recomendación VRAM en `Configuración del PC` (**`−1 nivel`** en 6 GB, `−2 niveles` solo en 4 GB).
+- **Estabilidad y CPU/Streaming/Audio SIMD**: elisión de ~28,930 root bindings/frame en `mesh_emu`, caché persistente ZLIB en `dstorage` (8 GiB), audio SIMD (AVX2+FMA DSP reverb, Opus IMDCT RTCD, XMA AVX2/SSE2 `#1020`), guardas de barreras/copias Legacy y **diario de recuperación de PSO en AMD (`#3182`)**.
+- **Modo Foto PNG (`#1756`), controles y Launcher en 12 idiomas**: exportación automática SDR PNG en `data\screenshots\photo-*.png`, corrección no-16:9 (`RDNA #118`), sensibilidad y curvas independientes por stick (`#2812`), ratón zurdo (`#1994`), detección en vivo de **HAGS** (WDDM), versión de controlador por GPU, **4 perfiles LowSpec en 1 clic**, **`Restablecer recomendados`** total y detector **Resizable BAR / SAM**.
 
-> **Importante:** el ZIP de `v1.1.1` **NUNCA** incluye ni sobrescribe tus carpetas **`data/`** (partidas guardadas, fotos del Modo Foto y `settings.ini`), **`cache/`** (shaders y pipelines compilados), **`mods/`**, ni tus archivos **`launcher-config.json`**, **`bindings.ini`** o los runtimes ya descargados (`D3D12/`, `xess/`, `fsr/`, `dittosr/`, `SDL3.dll`).
-> Además, `v1.1.1` mantiene **0 % de invalidación de caché `VSH2`**: **NO necesitas volver a ejecutar `Preparar shaders`**.
+---
+
+### Cómo actualizar desde `v1.0.0`, `v1.1.0` o `v1.1.1` sin perder partidas ni caché
+
+> **Importante:** el ZIP de `v1.2.0` **NUNCA** incluye ni sobrescribe tus carpetas **`data/`** (partidas guardadas, fotos del Modo Foto y `settings.ini`), **`cache/`** (shaders y pipelines compilados), **`mods/`**, ni tus archivos **`launcher-config.json`**, **`bindings.ini`** o runtimes ya descargados (`D3D12/`, `xess/`, `fsr/`, `fsr-hlx/`, `dittosr/`, `SDL3.dll`).
+> Además, `vodka.exe` es 100 % idéntico al de `v1.1.0`/`v1.1.1` (**0 % de invalidación de caché `VSH2`**): **NO necesitas volver a ejecutar `Preparar shaders`**.
 
 #### Paso previo recomendado (respaldo en 5 segundos)
 1. Cierra por completo GTA 6 y `vodka-launcher.exe`.
-2. Por seguridad, haz una copia rápida de tu carpeta **`data\`** (contiene tus partidas en `data\7952987A\saves\`, tus fotos en `data\screenshots\` y `data\settings.ini`).
+2. Por seguridad, haz una copia rápida de tu carpeta **`data\`** (contiene `data\7952987A\saves\`, `data\screenshots\` y `data\7952987A\settings.ini`).
 
 #### Opción A — Actualizar encima de tu carpeta actual *(Recomendada)*
 1. Abre tu carpeta existente de `Vodka-NoMesh-LowSpec`.
-2. **Borra únicamente la carpeta `shader-replace\`** antigua (para evitar mezclar archivos de versiones anteriores). **No borres `data\`, `cache\`, `mods\`, `launcher-config.json`, `bindings.ini` ni los runtimes.**
-3. Extrae el contenido completo de `vodka-nomesh-lowspec-v1.1.1-win64.zip` dentro de esa misma carpeta y acepta **Reemplazar archivos**.
-4. Abre `vodka-launcher.exe` y pulsa **`Jugar`** directamente. Tu caché de shaders y tus partidas seguirán intactas.
+2. **Borra únicamente la carpeta `shader-replace\`** antigua (si vienes de `v1.0.0`). **No borres `data\`, `cache\`, `mods\`, `launcher-config.json`, `bindings.ini` ni los runtimes.**
+3. Extrae el contenido completo de `vodka-nomesh-lowspec-v1.2.0-win64.zip` dentro de esa misma carpeta y acepta **Reemplazar archivos**.
+4. Abre `vodka-launcher.exe` y pulsa **`Jugar`** directamente (o prueba `HLX FSR 4 Full/Lite` en 1 clic).
 
 #### Opción B — Instalar en una carpeta nueva conservando tus datos
-1. Extrae `vodka-nomesh-lowspec-v1.1.1-win64.zip` en una carpeta nueva (ej. `C:\VodkaLowSpec-1.1\`).
-2. Copia desde tu carpeta anterior las carpetas **`data\`**, **`cache\`** y **`mods\`**, más los archivos **`launcher-config.json`** y **`bindings.ini`** (también puedes importar partidas desde `Ajustes → Juego y rutas`).
-3. Copia también tus carpetas de runtimes (`D3D12\`, `xess\`, `fsr\`, `SDL3.dll`) o vuelve a pulsar `Instalar recomendados` en la pestaña `Componentes`.
+1. Extrae `vodka-nomesh-lowspec-v1.2.0-win64.zip` en una carpeta nueva (ej. `C:\VodkaLowSpec-1.2\`).
+2. Copia desde tu carpeta anterior **`data\`**, **`cache\`**, **`mods\`**, **`launcher-config.json`** y **`bindings.ini`** (y tus runtimes `D3D12\`, `xess\`, `fsr\`, `SDL3.dll` si no deseas descargarlos de nuevo).
 
 ---
 
 ### Instalación nueva (primera vez)
 
-1. **Descarga** `vodka-nomesh-lowspec-v1.1.1-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una carpeta limpia (ej. `C:\VodkaLowSpec\`).
+1. **Descarga** `vodka-nomesh-lowspec-v1.2.0-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** (incluyendo `shader-replace/`) en una carpeta limpia (ej. `C:\VodkaLowSpec\`).
 2. **Verifica el `SHA-256`** (ver tabla abajo). Si aparece el aviso azul de **Windows Defender SmartScreen** (*«Windows protegió su PC»*), es normal en ejecutables open-source sin firma comercial de pago: pulsa **Más información → Ejecutar de todas formas** solo tras comprobar que el hash coincide con `SHA256SUMS.txt`.
-3. **Abre `vodka-launcher.exe`** y selecciona la carpeta de tu juego (donde está `game_scarlett_master.exe`). `vodka.exe` se detecta automáticamente.
-4. **Revisa `Configuración del PC`:**
-   - Deja el **Archivo de paginación de Windows** administrado por el sistema (mínimo 20 GB libres en disco).
-   - Comprueba **Resizable BAR / SAM**: si aparece desactivado, entra a la BIOS y activa **`Above 4G Decoding`** + **`Resizable BAR Support`** (en modo UEFI).
-   - Revisa el estado en vivo de **HAGS** y la **versión de controlador** detectada para tu GPU.
-5. **Ve a `Componentes`** y pulsa **`Instalar recomendados`** (descarga y verifica por SHA-256 `D3D12 Agility SDK`, `SDL3` e `Intel XeSS`).
-6. **Pulsa `Preparar shaders`** (solo la primera vez): escanea los contenedores (~1–2 min) y compila la caché local `VSH2` en `cache\`. **No cierres el launcher aunque tarde varios minutos.**
-7. **Elige tu perfil LowSpec** (por defecto **`Equilibrado · 6 GB`**) y pulsa **`Jugar`**:
-   - En la primera entrada al mundo compila pipelines D3D12 en segundo plano; desde la segunda sesión carga mucho más rápido y fluido.
-   - **Nota sobre Frame Generation (`2× / 3× / 4×`):** viene desactivado por defecto en 6 GB porque el overhead de memoria suele reducir la fluidez nativa; puedes probarlo libremente y volver atrás en 1 clic con **`Restablecer recomendados`**.
+3. **Abre `vodka-launcher.exe`** y selecciona la carpeta del juego (`game_scarlett_master.exe`). `vodka.exe` se detecta automáticamente.
+4. **Revisa `Configuración del PC`:** Archivo de paginación administrado por el sistema (20+ GB libres), **Resizable BAR / SAM** activado en BIOS (`Above 4G Decoding` + `Re-Size BAR`), estado en vivo de **HAGS** y versión de driver.
+5. **Ve a `Componentes`** y pulsa **`Instalar recomendados`** (`Agility SDK`, `SDL3`, `Intel XeSS`). Si quieres usar **`HLX FSR 4 Full/Lite`**, selecciona `FSR` + tu variante en `Jugar` o `Ajustes → Reescalado` y pulsa **`Instalar HelixSR`**.
+6. **Pulsa `Preparar shaders`** (solo la primera vez; usa modo **`Completo (Full)`** en `Ajustes → Avanzado` si deseas minimizar al máximo los tirones en mapa abierto).
+7. **Elige tu perfil LowSpec** (por defecto **`Equilibrado · 6 GB`**) y pulsa **`Jugar`**. Puedes experimentar libremente y volver a la base recomendada en 1 clic con **`Restablecer recomendados`**.
 
 *(Consulta también [LEEME-INSTRUCCIONES.txt](LEEME-INSTRUCCIONES.txt) incluido dentro del ZIP.)*
 
@@ -90,42 +92,38 @@ Probado en **AMD Radeon RX 5600 XT 6 GB + Intel i5-10400F + 16 GB RAM + ReBAR** 
 Ejecuta en PowerShell dentro de la carpeta donde descargaste o extrajiste los archivos:
 
 ```powershell
-Get-FileHash vodka-nomesh-lowspec-v1.1.1-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
+Get-FileHash vodka-nomesh-lowspec-v1.2.0-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
 ```
 
 | Archivo | SHA-256 |
 | :--- | :--- |
-| `vodka-nomesh-lowspec-v1.1.1-win64.zip` | `8779FE541C9DC77ED7C31C8BD694E42B8346E66F80FC88666D866E8AD2F6E812` |
-| `vodka-launcher.exe` (`v1.1.1`) | `8A0575AF193D9594AF3A6638095BCBA7D8D01A8BDFCF57C461C6A90D261FDFEC` |
+| `vodka-nomesh-lowspec-v1.2.0-win64.zip` | `E51DDF4C034164FBB13460E23EFA360F49A2006CC6334FFCD1DF1724893068DD` |
+| `vodka-launcher.exe` (`v1.2.0`) | `2AB7BC7045A6CA3F04C809757DF20B5E6B1CE9C69A6362038B1169E5ADF50FC7` |
 | `vodka.exe` (`LowSpec v1.1.0`) | `88D04D07318B5B7CC45FCF035DB9BF4DCF9E902E4AEEEA7252B064EB46C50384` |
 
-Los mismos hashes (incluido el del archivo `.zip`) se publican en [SHA256SUMS.txt](SHA256SUMS.txt).
+Los mismos hashes se publican en [SHA256SUMS.txt](SHA256SUMS.txt).
 
 ---
 
-## English — `v1.1.1` Overview & Safe Upgrade Guide
+## English — `v1.2.0` Overview, HelixSR (HLX FSR 4.1.2) & Safe Upgrade Guide
 
-**VODKA NoMesh LowSpec `v1.1.1`** is a community optimization fork of **VODKA NoMesh `v0.8.6`** with selective zero-shader-rebuild backports from **VODKA `v0.7.2–v0.7.7`** (`skuza-oss/vodka`) and **VODKA Legacy `v0.8.7–v0.8.8`** (`cgz12345/vodka-legacy`), tailored for **4–8 GB VRAM** and **non-Mesh-Shader / non-RT GPUs** (both **AMD Radeon RX** and **NVIDIA GeForce GTX/RTX**).
+**VODKA NoMesh LowSpec `v1.2.0`** adds **1-click verified integration of `HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite)`** directly inside `vodka-launcher.exe`, on top of the `v1.1.0`/`v1.1.1` engine (`vodka.exe` is bit-identical with **0 % shader cache invalidation**).
 
-- **`v1.1.1` hotfix**: fixes **PC Setup → Settings for your VRAM** on 6 GB GPUs (`5–6.9 GB`) so it recommends and applies **Texture Detail `−1 level`** (`LowSpec 6 GB VRAM profile`) instead of prompting for `−2 levels` (4 GB GPUs `< 5 GB` still recommend `−2 levels`). `vodka.exe` is unchanged from `v1.1.0`.
+### What's New in `v1.2.0`
+- **1-click verified `HelixSR 3.4.1` runtime (`Runtimes` / `Componentes`)**: downloads `HelixSR-3.4.1.zip` directly from official upstream ([lonewolf0622/HelixSR](https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1)), verifies both the full archive SHA-256 and each extracted file (`fsr-hlx/full/` & `fsr-hlx/lite/`), and keeps our GPLv3 ZIP free of third-party binaries.
+- **`FSR Variant` selector** in **Play → Quick settings** and **Settings → Upscaling & Frame Gen** (localized in all 12 languages):
+  - **`HLX FSR 4 Full (4.1.2 · Best quality)`** *(Recommended)*: best visual sharpness & stability on RDNA 1/2 and non-FSR-4 GPUs — measured **`24.75 FPS`** avg (`+1.51 FPS` vs XeSS), **`+1.58 FPS`** in dense city (`22.78` vs `21.20 FPS`), **`p95 49.99 ms`**, **`p99 56.11 ms`**, and **`0.03 %` stutters `>100 ms`** on RX 5600 XT 6 GB (`1104×624 → 1664×936`, FG OFF).
+  - **`HLX FSR 4 Lite (Max FPS)`**: highest dense-city FPS (**`23.81 FPS`**, **`+2.61 FPS` / `−5.16 ms`** vs XeSS, **`25.06 FPS`** median).
+  - **`Standard (AMD FSR 3.1)`**: default AMD FidelityFX 2.4.0 upscaler.
+- **Zero manual DLL copying**: clicking **Install HelixSR** automatically ensures `AMD FidelityFX 2.4.0` is verified too, syncs the official AMD loader/FG DLLs beside the chosen variant on launch, and safely falls back to stock `fsr/` if HelixSR isn't installed yet.
+- **Traversal stutter tip**: setting **Settings → Advanced → Shader preparation → `Full`** and running **Prepare Shaders** once removes most live-pipeline hitches when exploring new areas.
 
-### What's New in `v1.1.0` (Tested on RX 5600 XT 6 GB vs `v1.0.0`)
-- **+34.6 % 1% Low FPS** (`8.18 → 11.01 FPS`), **−5.35 ms p99** (`64.29 → 58.94 ms`), **−56 % `>100 ms` stutters**, **0.00 % `>200 ms` hitches** in open world, **−376 to −468 MB VRAM**, and **−877 to −1,241 MB commit RAM**, with **0 % shader cache invalidation**.
-- **VRAM 4–8 GB & stability**: 32 MiB initial texture blocks, dynamic `tex_cap` (`2/3` budget), `ownedslab` commit budgeting & fragment reclamation, hardened legacy copy/barrier transitions, nested shader-prep guard (`#3028`), and AMD startup PSO crash recovery journal (`#3182`).
-- **CPU, streaming & audio SIMD**: `mesh_emu` root binding elision (~28,930 elided/frame), persistent 8 GiB plain-ZLIB `dstorage` store + 256 KiB batching + off-lock `inflate_cache` eviction, AVX2+FMA DSP reverb, `larp-opus` IMDCT RTCD, and AVX2/SSE2 SIMD XMA decoder (`#1020`).
-- **Photo Mode PNG, controls & launcher**: full-resolution SDR PNG export (`#1756`, saved to `data/screenshots/photo-*.png`), non-16:9 phone photo pitch fix (`RDNA #118`), independent left/right stick sensitivity & quadratic curves (`#2812`), swapped left-handed mouse buttons (`#1994`), live WDDM HAGS check, and per-adapter GPU driver version reporting.
+### Safe Upgrade from `v1.0.0` / `v1.1.0` / `v1.1.1` (Keep Saves & Shader Cache)
+> The `v1.2.0` ZIP **never** contains or overwrites `data/`, `cache/`, `mods/`, `launcher-config.json`, `bindings.ini`, or downloaded runtimes (`D3D12/`, `xess/`, `fsr/`, `fsr-hlx/`, `SDL3.dll`). **No `Prepare Shaders` rebuild is required.**
 
-### How to Upgrade Safely from `v1.0.0` / `v1.1.0` (Without Losing Saves or Shader Cache)
-> The `v1.1.1` ZIP **never** contains or overwrites `data/` (saves, `settings.ini`, screenshots), `cache/` (compiled shaders & pipelines), `mods/`, `launcher-config.json`, `bindings.ini`, or downloaded runtimes (`D3D12/`, `xess/`, `fsr/`, `SDL3.dll`). **You do NOT need to re-run `Prepare Shaders`.**
-
-1. Close GTA 6 and `vodka-launcher.exe`, and optionally make a quick backup copy of your **`data/`** folder (`data\7952987A\saves\`).
-2. **In-place upgrade (Recommended)**: delete **only** the old `shader-replace/` folder, extract `vodka-nomesh-lowspec-v1.1.1-win64.zip` over your existing folder, accept replacing files, and launch `vodka-launcher.exe` → **Play**.
-3. **Fresh-folder upgrade**: extract into a new folder and copy `data/`, `cache/`, `mods/`, `launcher-config.json`, `bindings.ini` (and optionally your runtime folders) from your previous folder, or use the built-in Save Importer in **Settings → Game & Paths**.
-
-### Quick Setup (First-Time Users)
-1. Extract `vodka-nomesh-lowspec-v1.1.1-win64.zip` completely (including `shader-replace/`) into one clean folder and verify `SHA-256` against `SHA256SUMS.txt` (SmartScreen may warn on unsigned open-source `.exe` files).
-2. Run `vodka-launcher.exe`, select your game folder (`game_scarlett_master.exe`), check **PC Setup** (pagefile, BIOS Resizable BAR, live HAGS & driver version), and install recommended **Runtimes** (`Agility SDK`, `SDL3`, `Intel XeSS`).
-3. Run **Prepare Shaders** once, then click **Play**.
+1. Close GTA 6 and `vodka-launcher.exe`, and optionally back up `data/` (`data\7952987A\saves\`).
+2. **In-place upgrade (Recommended)**: delete only the old `shader-replace/` folder (if upgrading from `v1.0.0`), extract `vodka-nomesh-lowspec-v1.2.0-win64.zip` over your existing folder, accept replacing files, and launch `vodka-launcher.exe`.
+3. **Fresh-folder upgrade**: extract into a new folder and copy `data/`, `cache/`, `mods/`, `launcher-config.json`, `bindings.ini` (and your runtime folders) from your previous install.
 
 ---
 
@@ -152,4 +150,4 @@ cargo build --release
 
 ## Licencia y créditos / License & Credits
 
-Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh / Legacy (`cgz12345`)**, **LARP** y componentes de terceros.
+Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh / Legacy (`cgz12345`)**, **LARP**, **HelixSR (`lonewolf0622`)** y componentes de terceros.

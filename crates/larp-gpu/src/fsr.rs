@@ -427,6 +427,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.reset = u8::from(temporal_reset);
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
+            crate::cardzones::own(list, "layer: upscaler (FSR)");
             let dispatched = unsafe { (api.dispatch)(&mut *context, &d.header) };
             history.record(title.render, output, frame, dispatched == ffx::OK);
             result = Some(dispatched);

@@ -170,9 +170,17 @@ struct File {
     /// Its `.interface` file, for a program that does not translate.
     interface: Option<Interface>,
     requires_ray: bool,
+    no_ray_only: bool,
     wide: Option<Box<File>>,
     no_ray: Option<Box<File>>,
     no_ray_wide: Option<Box<File>>,
+}
+
+fn no_ray_extra_enabled() -> bool {
+    std::env::var("VODKA_RX_NO_RAY_EXTRA")
+        .ok()
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+        .unwrap_or(true)
 }
 
 // #585 (KleynArt): compiling the old flat tiled-shadow shader can exhaust
@@ -277,11 +285,18 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let base = files().active((ReplacementHash::parse(hash)?, stage), crate::host::shadow_od())?;
     let miss = larp_shader::emit::sites::missed();
     let wide = larp_shader::emit::view_heap_limit() == 2_097_151;
-    let file = match (miss && (base.requires_ray || !base.views.is_empty() || base.heap), wide) {
-        (true, true) => base.no_ray_wide.as_deref()?,
-        (true, false) => base.no_ray.as_deref()?,
-        (false, true) => base.wide.as_deref()?,
-        (false, false) => base,
+    let file = if base.no_ray_only {
+        if !miss || !no_ray_extra_enabled() {
+            return None;
+        }
+        if wide { base.no_ray_wide.as_deref()? } else { base.no_ray.as_deref()? }
+    } else {
+        match (miss && (base.requires_ray || !base.views.is_empty() || base.heap), wide) {
+            (true, true) => base.no_ray_wide.as_deref()?,
+            (true, false) => base.no_ray.as_deref()?,
+            (false, true) => base.wide.as_deref()?,
+            (false, false) => base,
+        }
     };
     compatible_wave(file).then_some(file)
 }
@@ -316,6 +331,9 @@ impl Replacements {
     /// must agree. A missing or refused sidecar never falls back to -O3.
     fn active(&self, key: ReplacementKey, use_od: bool) -> Option<&File> {
         let base = self.files.get(&key)?;
+        if base.no_ray_only && (!larp_shader::emit::sites::missed() || !no_ray_extra_enabled()) {
+            return None;
+        }
         if key == FACE_RIG && !face_rig_supported(
             larp_shader::emit::host_is_amd(),
             crate::host::on_wine(),
@@ -530,6 +548,55 @@ fn read(dir: &Path) -> Result<Replacements, String> {
         file.no_ray = load_variant(&dir.join("no-ray").join(&name), file, true, &mut refused).map(Box::new);
         file.no_ray_wide = load_variant(&dir.join("no-ray/heap-2097152").join(&name), file, true, &mut refused).map(Box::new);
     }
+    let no_ray_dir = dir.join("no-ray");
+    if let Ok(entries) = std::fs::read_dir(&no_ray_dir) {
+        let mut extra_paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        extra_paths.sort();
+        for path in extra_paths {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if retired(name) { continue; }
+            let Some((hash, stage, _)) = key(name, ".dxil") else { continue };
+            let k = (hash, stage);
+            if files.contains_key(&k) { continue; }
+            match load(&path) {
+                Ok((_, mut variant))
+                    if !variant.requires_ray
+                        && Container::parse(&variant.bytes)
+                            .ok()
+                            .and_then(|c| c.part(FourCC::SFI0).map(|p| p.data.len() == 8))
+                            .unwrap_or(false) =>
+                {
+                    let wide_path = no_ray_dir.join("heap-2097152").join(name);
+                    let no_ray_wide = load_variant(&wide_path, &variant, true, &mut refused).map(Box::new);
+                    variant.no_ray_only = true;
+                    let wrapper = File {
+                        path: variant.path.clone(),
+                        bytes: Vec::new(),
+                        digest_set: variant.digest_set,
+                        bindings: Vec::new(),
+                        fixed_wave: variant.fixed_wave,
+                        views: Vec::new(),
+                        heap: false,
+                        interface: None,
+                        requires_ray: false,
+                        no_ray_only: true,
+                        wide: None,
+                        no_ray: Some(Box::new(variant)),
+                        no_ray_wide,
+                    };
+                    files.insert(k, wrapper);
+                }
+                Ok(_) => {
+                    refused += 1;
+                    tracing::warn!(file = %path.display(), "standalone no-ray replacement still uses ray queries");
+                }
+                Err(why) => {
+                    refused += 1;
+                    tracing::warn!(file = %path.display(), "standalone no-ray replacement refused: {why}");
+                }
+            }
+        }
+    }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -716,6 +783,7 @@ fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
         heap: false,
         interface: None,
         requires_ray,
+        no_ray_only: false,
         wide: None,
         no_ray: None,
         no_ray_wide: None,
@@ -1264,7 +1332,7 @@ mod tests {
                 .join(format!("missing-shadow-{}", std::process::id()))
                 .join("191ecaed66eea3b1.compute.dxil"),
             bytes: vec![byte],
-            fixed_wave: None, requires_ray: false, wide: None, no_ray: None, no_ray_wide: None,
+            fixed_wave: None, requires_ray: false, no_ray_only: false, wide: None, no_ray: None, no_ray_wide: None,
             digest_set: false,
             bindings: vec![],
             views: vec![],

@@ -5979,7 +5979,10 @@ impl State {
     }
 
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, ALPHA, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{
+            AIR, ALPHA, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, RADIANCE, Role, SPEC_ALWAYS, SPEC_PACKED,
+            SPEC_TRANS_PACKED, SpecProbeViews, Views,
+        };
         use windows::Win32::Graphics::Dxgi::Common::{
             DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
             DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS,
@@ -5997,7 +6000,33 @@ impl State {
         else {
             return false;
         };
-        let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
+        let resolve_table_handle = |slot: u8, offset: u32, table: u64, title_handle: u64| {
+            let slot_idx = (offset / 8) as usize;
+            let described = self.table_slots[1]
+                .get(usize::from(slot))
+                .filter(|s| s.table == table)
+                .map_or(Described::None, |s| s.described);
+            match described {
+                Described::Transient(_) => {
+                    let built = self.built_ref(true, At::Slot(slot));
+                    let index = *built.words.get(slot_idx)?;
+                    if index == host_heap.title_null() || index & 0x8000_0000 != 0 {
+                        return None;
+                    }
+                    Some(host_heap.gpu_handle(index))
+                }
+                Described::Persistent(i) => {
+                    let built = self.built_ref(true, At::Persistent(i));
+                    let index = *built.words.get(slot_idx)?;
+                    if index == host_heap.title_null() || index & 0x8000_0000 != 0 {
+                        return None;
+                    }
+                    Some(host_heap.gpu_handle(index))
+                }
+                Described::None => crate::descriptor::host_gpu_handle(title_handle, host_heap),
+            }
+        };
+        let entry_with_resource = |kind: ResourceType, (slot, offset): (u8, u32)| {
             t.used.iter().find(|u| {
                 u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
             })?;
@@ -6021,31 +6050,47 @@ impl State {
                     return None;
                 }
             }
-            let slot_idx = (offset / 8) as usize;
-            let described = self.table_slots[1]
-                .get(usize::from(slot))
-                .filter(|s| s.table == table)
-                .map_or(Described::None, |s| s.described);
-            let handle = match described {
-                Described::Transient(_) => {
-                    let built = self.built_ref(true, At::Slot(slot));
-                    let index = *built.words.get(slot_idx)?;
-                    if index == host_heap.title_null() || index & 0x8000_0000 != 0 {
-                        return None;
-                    }
-                    host_heap.gpu_handle(index)
-                }
-                Described::Persistent(i) => {
-                    let built = self.built_ref(true, At::Persistent(i));
-                    let index = *built.words.get(slot_idx)?;
-                    if index == host_heap.title_null() || index & 0x8000_0000 != 0 {
-                        return None;
-                    }
-                    host_heap.gpu_handle(index)
-                }
-                Described::None => crate::descriptor::host_gpu_handle(title_handle, host_heap)?,
+            let handle = resolve_table_handle(slot, offset, table, title_handle)?;
+            Some((resource, desc, handle))
+        };
+        let entry = |kind: ResourceType, at: (u8, u32)| {
+            entry_with_resource(kind, at).map(|(_, desc, handle)| (desc, handle))
+        };
+        let spec_uav = |(slot, offset): (u8, u32), expected_fmt: u32, width: u64, height: u32| {
+            t.used.iter().find(|u| {
+                u.kind == ResourceType::Uav
+                    && u.root == RootType::Table
+                    && (u.slot, u.table_offset_dwords) == (slot, offset)
+            })?;
+            let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                return None;
             };
-            Some((desc, handle))
+            let title_handle = table + u64::from(offset) * 4;
+            let view = crate::descriptor::view(title_handle)?;
+            let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            let View::Unordered(resource, 0, words) = view else {
+                return None;
+            };
+            let host = crate::resource::host_resource(resource as This)?;
+            // SAFETY: a live resource.
+            let desc = unsafe { host.GetDesc() };
+            if desc.Width != width || desc.Height != height {
+                return None;
+            }
+            if !crate::ambient::spec_output_view_valid(
+                expected_fmt,
+                desc.Dimension.0 as u32,
+                desc.Format.0 as u32,
+                desc.Width,
+                desc.Height,
+                desc.DepthOrArraySize,
+                desc.SampleDesc.Count,
+                words,
+            ) {
+                return None;
+            }
+            let handle = resolve_table_handle(slot, offset, table, title_handle)?;
+            Some((resource, handle))
         };
         let stencil_view = |view: Option<View>| -> bool {
             let view = view.map(|v| crate::descriptor::host::placed_texture(&v).unwrap_or(v));
@@ -6081,7 +6126,7 @@ impl State {
             Role::Alpha => ALPHA,
             Role::Miss => MISS_LIGHT,
         };
-        let Some((of, image)) = entry(ResourceType::Uav, at) else {
+        let Some((image_resource, of, image)) = entry_with_resource(ResourceType::Uav, at) else {
             if role == Role::Miss {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| tracing::warn!(pipeline = %p.name, "ambient reflection miss output UAV was not found; original sky may remain"));
@@ -6108,6 +6153,7 @@ impl State {
                 slices: 1,
                 depth_size: [of.Width as u32, of.Height],
                 history_depth: false,
+                spec_probes: None,
             });
         }
         let depth = match role {
@@ -6144,11 +6190,13 @@ impl State {
                         return crate::ambient::reflection_fill(list, &Views {
                             image, depth: handle, size: [of.Width as u32, of.Height], slices: 1,
                             depth_size: [desc.Width as u32, desc.Height], history_depth: false,
+                            spec_probes: None,
                         }, true);
                     }
                     return crate::ambient::without_depth(list, &Views {
                         image, depth: image, size: [of.Width as u32, of.Height], slices: 1,
                         depth_size: [of.Width as u32, of.Height], history_depth: false,
+                        spec_probes: None,
                     });
                 }
                 let found = usual.or_else(|| {
@@ -6167,6 +6215,7 @@ impl State {
                         slices: 1,
                         depth_size: [of.Width as u32, of.Height],
                         history_depth: false,
+                        spec_probes: None,
                     });
                 }
                 found
@@ -6176,6 +6225,30 @@ impl State {
         let Some((seen, depth)) = depth else {
             return role == Role::Resolve
                 && crate::ambient::resolve_without_depth(list, image, [of.Width as u32, of.Height]);
+        };
+        let spec_probes = if role == Role::Resolve && crate::ambient::spec_probe_cap_on() {
+            let p = spec_uav(SPEC_PACKED, DXGI_FORMAT_R32_UINT.0 as u32, of.Width, of.Height);
+            let tr = spec_uav(SPEC_TRANS_PACKED, DXGI_FORMAT_R32_UINT.0 as u32, of.Width, of.Height);
+            let al = spec_uav(SPEC_ALWAYS, DXGI_FORMAT_R11G11B10_FLOAT.0 as u32, of.Width, of.Height);
+            match (p, tr, al) {
+                (Some((rp, hp)), Some((rt, ht)), Some((ra, ha)))
+                    if rp != image_resource
+                        && rt != image_resource
+                        && ra != image_resource
+                        && rp != rt
+                        && rp != ra
+                        && rt != ra =>
+                {
+                    Some(SpecProbeViews {
+                        spec_packed: hp,
+                        spec_trans: ht,
+                        spec_always: ha,
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
         crate::ambient::after(list, role, &Views {
             image,
@@ -6188,6 +6261,7 @@ impl State {
                 && (seen.Width, seen.Height) == (of.Width, of.Height)
                 && seen.SampleDesc.Count == 1 && of.SampleDesc.Count == 1
                 && seen.DepthOrArraySize == 1 && of.DepthOrArraySize == 1,
+            spec_probes,
         })
     }
 

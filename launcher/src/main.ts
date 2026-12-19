@@ -5211,7 +5211,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('LowSpec releases')}">
-              <span class="rail-update-ver">v1.2.0</span>
+              <span class="rail-update-ver">v1.3.0</span>
               <span class="rail-update-label">${tx('LowSpec releases')}</span>
             </button>
           </div>

@@ -1,5 +1,29 @@
 # Changelog
 
+## LowSpec 1.3.0 - Window white-character GI fix, 7 optimized GPU shaders & Fat LTO (+2.3 to +3.1 FPS, 0 % shader cache rebuild)
+
+> **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`/`v1.1.0`/`v1.2.0`). Existing users keep their warm `VSH2` shader cache without re-running `Prepare Shaders`.
+
+### Verified RX 5600 XT 6 GB Results (`v1.2.0` vs `v1.3.0`, identical settings + `HLX FSR 4 Full`)
+- **Open areas (`3000–4499 draws`)**: `26.84 FPS` → **`29.13 FPS`** (peaks `29.60`, **`+2.29 FPS` / `−2.93 ms`**).
+- **Medium open world (`4500–5999 draws`)**: `23.88 FPS` → **`27.03 FPS`** (peaks `29.60`, **`+3.15 FPS` / `−4.88 ms`**).
+- **Dense city (`6000–7499 draws`)**: `22.78 FPS` → **`25.17 FPS`** (peaks `29.20`, **`+2.39 FPS` / `−4.18 ms`**).
+- **Very dense city (`7500–8999 draws`)**: `21.29 FPS` → **`22.16 FPS`** (peaks `25.70`, **`+0.88 FPS` / `−1.85 ms`**).
+- **Frametime stability (new records)**: `p95` **`50.42 → 47.68 ms`** (`−2.74 ms`), `p99` **`56.64 → 53.65 ms`** (`−2.99 ms`), **`1 % Low` `15.42 → 17.02 FPS`** (`+1.60 FPS`), **`0.00 %` stutters `>100 ms` / `>200 ms`**.
+- **VRAM usage**: `4,863–5,155 MiB` (`5,033 MiB` avg, `−64 MiB` peak vs `v1.2.0`).
+
+### Visual Fix — White/Cold Character Near Windows (Non-RT GPUs)
+- **Root-cause fix in `crates/larp-gpu/src/ambient.rs` & `draw.rs`**: on non-RT GPUs, human skin (`SSS`), hair, matte clothing, and window frames receive ScreenProbes Specular GI (`outSpec2P`, `outSpecP`, `outSpecAlways`), which previously leaked uncapped raw exterior sky radiance from `CS_ScreenProbe_RayMiss` (50×–63× brighter than interior light). Added `SpecRaisePass` inside `Role::Resolve` (`LARP_AMBIENT_SPEC_PROBE_CAP`, default `1.0` automatically when `!rt::on()`, adjustable or disableable with `=0`) clamping those three specular GI UAVs cleanly against the diffuse ambient cap without affecting SSR pixels, water reflections, or RT GPUs.
+- Also fixed **`LARP_AMBIENT_AO_TAPS=4`** in `ambient.rs` so the launcher's `Max Performance` profile actually uses 4 AO taps instead of silently falling back to the default tap count.
+
+### GPU Shader Replacements (14 new `.hlsl` / `.dxil` variants, 1M & `heap-2097152`) & Fat LTO
+- **`PS_CompositeNMB` (`6318f669e4f17d65`)**: matches the optimized `PS_Composite` path while preserving the premultiplied `nmbOverlay` blend (`2,360 → 1,567` instructions, `213 → 20` selects, `82 → 0` wave ops).
+- **`CS_ComputeLuminanceBilateralGrid` (`fd46520032208bed`)**: hoists loop-invariant LUT/exposure parameters, eliminates 128 LDS `atomicrmw` ops and 32-way bank conflicts via padded `[32][65]` shared memory (`465 → 90` inner-loop instructions).
+- **`CS_Gather_Classified_2 / _18 / _3 / _19` (`8bbcbda6008eaa37`, `776d835da5ffa646`, `915ed81ea580a276`, `87df99711607dd60`)**: volumetric fog/cloud raymarchers upgraded with `groupshared uint march_k[]` invariant hoisting before branch divergence (`141 → 0` in-march `rawBufferLoad` on `_2`/`_18`, `173 → 30` on `_3`/`_19`, `[WaveSize(32)]` on `_3`/`_19`, `801–861 → 167–168` selects).
+- **`CS_ScreenProbes_ActivateRays` (`39f0e9aeb156a61c`, `no-ray` only)**: new standalone non-RT shader loading path in `crates/larp-gpu/src/shader_replace.rs` (active automatically only on non-RT GPUs; opt-out via `VODKA_RX_NO_RAY_EXTRA=0`, RT GPUs 100 % untouched). Preserves layer-0 base probes, 128 base rays, and clears unused adaptive layers cleanly while skipping the heavy adaptive RT virtual-table search (`11,930 → 1,429` instructions, `−88 %`, `0` waterfalls).
+- **Fat LTO & Profiler**: `vodka.exe` (`VODKA-BUILD-ID:lowspec-1.3.0;`) compiled with **Fat LTO**, plus proper `cardzones::own(list, "layer: upscaler (FSR)")` attribution in `fsr.rs`.
+- **Launcher `v1.3.0`**: updated shipped shader manifest (`292` files / `222` DXIL containers) so `PC Setup → Shader replacements` validates the expanded `v1.3.0` shader pack cleanly.
+
 ## LowSpec 1.2.0 - 1-click optional HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) integration
 
 - **1-click verified `HelixSR 3.4.1 (HLX FSR 4.1.2)` runtime in `Runtimes` (`Componentes`)**: downloads `HelixSR-3.4.1.zip` directly from upstream ([lonewolf0622/HelixSR](https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1)), verifies both the archive SHA-256 and each extracted file (`fsr-hlx/full/` and `fsr-hlx/lite/`), and keeps our GPLv3 ZIP clean (zero bundled HelixSR binaries).

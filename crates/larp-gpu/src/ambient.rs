@@ -116,6 +116,25 @@ pub(crate) fn output_view_valid(role: Role, dimension: u32, format: u32, width: 
     })
 }
 
+pub(crate) fn spec_output_view_valid(
+    expected_format: u32,
+    dimension: u32,
+    format: u32,
+    width: u64,
+    height: u32,
+    slices: u16,
+    samples: u32,
+    view: Option<[u32; 10]>,
+) -> bool {
+    if width == 0 || width > u64::from(u32::MAX) || height == 0 || slices != 1 || samples != 1 {
+        return false;
+    }
+    if dimension != 3 || format != expected_format {
+        return false;
+    }
+    view.is_none_or(|v| crate::resource::pc_format(v[0]) == expected_format && v[1] == 4 && v[2] == 0 && v[3] == 0)
+}
+
 #[cfg(test)]
 #[test]
 fn output_views_match_native_ambient_shader_types() {
@@ -176,6 +195,14 @@ fn is_miss(container: &[u8]) -> bool {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords.
 pub(crate) const LIGHT: (u8, u32) = (1, 176);
+/// Screen-probe specular GI UAVs written alongside [`LIGHT`] by
+/// `CS_ScreenProbes_TemporalResolve_*` (`outSpec2P` R32_UINT, `outSpecP`
+/// secondary/skin translucent coat R32_UINT, and `outSpecAlways` R11G11B10).
+/// Without RT, missed screen-probe rays inject raw sky radiance (20-60+ HDR)
+/// into skin/hair/cloth/window frames through these three buffers.
+pub(crate) const SPEC_PACKED: (u8, u32) = (1, 152);
+pub(crate) const SPEC_TRANS_PACKED: (u8, u32) = (1, 160);
+pub(crate) const SPEC_ALWAYS: (u8, u32) = (1, 192);
 pub(crate) const DEPTH: (u8, u32) = (0, 464);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// Where the light the air scatters is.
@@ -445,6 +472,35 @@ fn chroma_scrub() -> bool {
 
 fn chroma_scrub_for(env: Option<&std::ffi::OsStr>) -> bool {
     env.is_some_and(|v| v == "1")
+}
+
+/// Per-channel cap on screen-probe specular GI UAVs in non-RT mode as a
+/// multiple of the local ambient estimate `found`
+/// (`LARP_AMBIENT_SPEC_PROBE_CAP`; default `1.0` when RT is off, `0` disables).
+fn parse_spec_probe_cap(set: &str) -> f32 {
+    let trimmed = set.trim();
+    if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("false") {
+        return 0.0;
+    }
+    trimmed
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(0.0, |v| v.min(4.0))
+}
+
+fn spec_probe_cap() -> f32 {
+    static CAP: OnceLock<f32> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        if let Ok(val) = std::env::var("LARP_AMBIENT_SPEC_PROBE_CAP") {
+            return parse_spec_probe_cap(&val);
+        }
+        if !crate::rt::on() { 1.0 } else { 0.0 }
+    })
+}
+
+pub(crate) fn spec_probe_cap_on() -> bool {
+    !crate::rt::on() && spec_probe_cap() > 0.0
 }
 
 /// Strength and radius of the creases' shade.
@@ -1293,10 +1349,26 @@ void bound_light(uint3 at : SV_DispatchThreadID, uint tid : SV_GroupIndex) {
 
 #ifdef RAISE
 RWTexture2D<uint> light : register(u0);
+#ifdef SPEC_PROBE_CAP
+#define RS_SPEC "RootConstants(num32BitConstants=40, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), DescriptorTable(UAV(u3)), DescriptorTable(UAV(u4)), DescriptorTable(UAV(u5))"
+#ifndef SPEC_CAP_MUL
+#define SPEC_CAP_MUL 1.0
+#endif
+RWTexture2D<uint> spec_packed : register(u3);
+RWTexture2D<uint> spec_trans : register(u4);
+RWTexture2D<float3> spec_always : register(u5);
+#endif
 #ifndef AO_TAPS
 #define AO_TAPS 12
 #endif
-#if AO_TAPS == 6
+#if AO_TAPS == 4
+static const float2 AO_OFFSETS[4] = {
+    float2(0.3535533906, 0.0000000000),
+    float2(-0.4515443484, 0.4136516180),
+    float2(0.0691161077, -0.7875423626),
+    float2(0.5691425150, 0.7423459722)
+};
+#elif AO_TAPS == 6
 static const float2 AO_OFFSETS[6] = {
     float2(0.2886751346, 0.0000000000),
     float2(-0.3686844390, 0.3377451471),
@@ -1377,7 +1449,11 @@ void raise_without_depth(uint3 at : SV_DispatchThreadID) {
     light[p] = pack(max(was, estimate));
 }
 
+#ifdef SPEC_PROBE_CAP
+[RootSignature(RS_SPEC)]
+#else
 [RootSignature(RS)]
+#endif
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
@@ -1513,6 +1589,31 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // Never under `least` times the estimate (1 without rays; the band's with them).
     float3 now = max(was, found * least);
     light[p] = pack(now);
+#ifdef SPEC_PROBE_CAP
+    if (no_ray != 0 && SPEC_CAP_MUL > 0.0) {
+        // Without RT, missed screen-probe rays inject raw sky radiance (20-60+ HDR)
+        // into rough/skin specular GI (`outSpec2P`, `outSpecP`, `outSpecAlways`),
+        // turning characters near windows cold silver-white. Bound each non-zero
+        // texel per-channel by the local scene estimate while leaving zeroed SSR
+        // pixels untouched.
+        float3 scap = max(found, 0.0) * SPEC_CAP_MUL;
+        uint sp2 = spec_packed[p];
+        if (sp2 != 0u) {
+            float3 s = unpack(sp2);
+            if (any(s > scap)) spec_packed[p] = pack(min(s, scap));
+        }
+        uint spt = spec_trans[p];
+        if (spt != 0u) {
+            float3 s = unpack(spt);
+            if (any(s > scap)) spec_trans[p] = pack(min(s, scap));
+        }
+        float3 sa = spec_always[p];
+        if (!finite3(sa) || any(sa > scap)) {
+            float3 s = finite3(sa) ? max(sa, 0.0) : 0.0;
+            spec_always[p] = min(s, scap);
+        }
+    }
+#endif
     if (once > 0.0) {
         // At the places the next keep reads, the share of the light that is
         // the title's own.
@@ -1582,6 +1683,11 @@ struct PerfPass {
     probes: u32,
 }
 
+struct SpecRaisePass {
+    root: ID3D12RootSignature,
+    raise: ID3D12PipelineState,
+}
+
 struct WorldPass {
     keep: ID3D12PipelineState,
     place: ID3D12PipelineState,
@@ -1606,6 +1712,7 @@ struct Pass {
     hybrid: Option<HybridPass>,
     world: Option<WorldPass>,
     raise: ID3D12PipelineState,
+    spec_raise: Option<SpecRaisePass>,
     raise_without_depth: Option<ID3D12PipelineState>,
     air: ID3D12PipelineState,
     reflect: Option<ID3D12PipelineState>,
@@ -1666,6 +1773,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     };
     let fast_resolve = std::env::var_os("LARP_AMBIENT_FAST_RESOLVE").is_some_and(|v| v == "1");
     let ao_taps = match std::env::var("LARP_AMBIENT_AO_TAPS").as_deref() {
+        Ok("4") => 4,
         Ok("6") => 6,
         Ok("8") => 8,
         _ => 12,
@@ -1703,6 +1811,38 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         })
     })().inspect_err(|e| tracing::warn!(error = %e, "no history-aware diffuse light; keeping the spatial estimate")).ok() } else { None };
     let raise = pipeline("RAISE", s!("raise"))?;
+    let spec_cap = spec_probe_cap();
+    let spec_raise = if !crate::rt::on() && spec_cap > 0.0 {
+        (|| -> windows::core::Result<SpecRaisePass> {
+            let mut defs = String::from("RAISE\n#define SPEC_PROBE_CAP\n");
+            defs.push_str(&format!("#define SPEC_CAP_MUL {spec_cap:?}\n"));
+            if perf.is_some() {
+                defs.push_str(&format!("#define AO_TAPS {ao_taps}\n"));
+                if fast_resolve {
+                    defs.push_str("#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n");
+                }
+            }
+            let code = crate::host::compile(
+                &format!("#define {defs}{turn_hold_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
+                s!("raise"),
+                s!("cs_5_1"),
+            )?;
+            // SAFETY: RS_SPEC is embedded inside the shader bytecode; plain D3D12 creations.
+            unsafe {
+                let spec_root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
+                let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&spec_root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                };
+                Ok(SpecRaisePass { root: spec_root, raise: device.CreateComputePipelineState(&desc)? })
+            }
+        })()
+            .inspect_err(|e| tracing::warn!(error = %e, "screen-probe specular GI cap unavailable; keeping standard diffuse raise"))
+            .ok()
+    } else {
+        None
+    };
     let raise_without_depth = if larp_shader::emit::host_is_amd() && larp_shader::emit::mesh_emulation() && !crate::rt::on() {
         pipeline("RAISE", s!("raise_without_depth"))
             .inspect_err(|error| tracing::warn!(%error, "depth-free diffuse recovery unavailable"))
@@ -1729,6 +1869,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         hybrid,
         world,
         raise,
+        spec_raise,
         raise_without_depth,
         air,
         reflect,
@@ -1946,6 +2087,15 @@ pub(crate) fn fill_asked() -> bool {
     }
 }
 
+/// Validated screen-probe specular GI UAVs bound alongside [`Views::image`] for
+/// [`Role::Resolve`] in non-RT mode (`outSpec2P`, `outSpecP`, `outSpecAlways`).
+#[derive(Clone, Copy)]
+pub(crate) struct SpecProbeViews {
+    pub(crate) spec_packed: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) spec_trans: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) spec_always: D3D12_GPU_DESCRIPTOR_HANDLE,
+}
+
 /// What the passes read and write, as views in the heap the list has set.
 pub(crate) struct Views {
     /// The image the title's program just wrote.
@@ -1958,6 +2108,8 @@ pub(crate) struct Views {
     /// The size of the depth (the image's but for [`Role::Miss`]).
     pub(crate) depth_size: [u32; 2],
     pub(crate) history_depth: bool,
+    /// Optional screen-probe specular GI UAVs for [`Role::Resolve`].
+    pub(crate) spec_probes: Option<SpecProbeViews>,
 }
 
 /// For the line every ten seconds: what the stand-in for reflections did.
@@ -2356,8 +2508,45 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                         run(&h.trace, 10, 6, 1);
                     }
                 }
-                run(perf.map_or(&pass.raise, |p| &p.raise), views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                let spec_used = if constant == 0.0 && words[38] != 0 {
+                    if let (Some(sr), Some(sp)) = (&pass.spec_raise, views.spec_probes) {
+                        static SPEC_SAID: std::sync::Once = std::sync::Once::new();
+                        SPEC_SAID.call_once(|| {
+                            tracing::info!(
+                                cap = spec_probe_cap(),
+                                size = ?views.size,
+                                "screen-probe specular GI cap enabled (LARP_AMBIENT_SPEC_PROBE_CAP)"
+                            );
+                        });
+                        l.SetComputeRootSignature(&sr.root);
+                        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+                        l.SetComputeRootDescriptorTable(1, views.depth);
+                        l.SetComputeRootDescriptorTable(2, views.image);
+                        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+                        l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+                        l.SetComputeRootDescriptorTable(5, sp.spec_packed);
+                        l.SetComputeRootDescriptorTable(6, sp.spec_trans);
+                        l.SetComputeRootDescriptorTable(7, sp.spec_always);
+                        run(&sr.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !spec_used {
+                    run(perf.map_or(&pass.raise, |p| &p.raise), views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                }
                 if let Some(h) = hybrid {
+                    if spec_used {
+                        l.SetComputeRootSignature(&pass.root);
+                        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+                        l.SetComputeRootDescriptorTable(1, views.depth);
+                        l.SetComputeRootDescriptorTable(2, views.image);
+                        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+                        l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+                    }
                     if words[17] != 0 {
                         run(&h.snapshot, 40, 23, 1);
                     } else {
@@ -2396,8 +2585,11 @@ mod tests {
             ("COMPACT_CELLS", s!("compact_cells")),
             ("GATHER\n#define COHERENT_GATHER\n#define PROBE_Z_CACHE\n#define PERF_PROBES 48", s!("gather")),
             ("RAISE\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE", s!("raise")),
+            ("RAISE\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 4", s!("raise")),
             ("RAISE\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 6", s!("raise")),
             ("RAISE\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 8", s!("raise")),
+            ("RAISE\n#define SPEC_PROBE_CAP\n#define SPEC_CAP_MUL 1.0", s!("raise")),
+            ("RAISE\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 6\n#define SPEC_PROBE_CAP\n#define SPEC_CAP_MUL 1.0", s!("raise")),
             ("KEEP\n#define WORLD_CACHE", s!("keep")),
             ("PLACE\n#define WORLD_CACHE\n#define COHERENT_GATHER", s!("place")),
             ("WORLD_UPDATE", s!("world_update")),
@@ -2515,6 +2707,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn spec_probe_cap_settings_and_view_validation() {
+        for off in ["", "0", "off", "false", "-1", "nan", "inf"] {
+            assert_eq!(parse_spec_probe_cap(off), 0.0, "{off}");
+        }
+        assert_eq!(parse_spec_probe_cap("1.0"), 1.0);
+        assert_eq!(parse_spec_probe_cap(" 0.85 "), 0.85);
+        assert_eq!(parse_spec_probe_cap("10.0"), 4.0);
+        for fmt in [42u32, 26u32] {
+            assert!(spec_output_view_valid(fmt, 3, fmt, 1104, 624, 1, 1, None));
+            assert!(!spec_output_view_valid(fmt, 4, fmt, 1104, 624, 1, 1, None));
+            assert!(!spec_output_view_valid(fmt, 3, fmt, 1104, 624, 2, 1, None));
+            assert!(!spec_output_view_valid(fmt, 3, 28, 1104, 624, 1, 1, None));
+            let mut v = [0u32; 10];
+            v[0] = fmt;
+            v[1] = 4;
+            assert!(spec_output_view_valid(fmt, 3, fmt, 1104, 624, 1, 1, Some(v)));
+            v[2] = 1;
+            assert!(!spec_output_view_valid(fmt, 3, fmt, 1104, 624, 1, 1, Some(v)));
+        }
+    }
 
     #[test]
     fn v100_ambient_pipeline_test() {

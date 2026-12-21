@@ -1439,7 +1439,7 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
       motion_blur: 'off',
       depth_of_field: 'off',
       heat_haze: 'off',
-      draw_scale: '75%',
+      draw_scale: '80%',
       crowd_density: '65%',
       traffic_density: '65%',
     }),

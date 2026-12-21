@@ -1,5 +1,14 @@
 # Changelog
 
+## LowSpec 1.4.1 - Hotfix: fix `Invalid value for Draw distance scale` on Apply / Reset in Smart Launcher (`vodka.exe` unchanged)
+
+> **Shader cache impact**: **0 % invalidation** (`vodka.exe` and `shader-replace/` are 100 % unchanged from `v1.4.0`). Existing `v1.4.0` users only need to replace `vodka-launcher.exe`.
+
+- **Fixed `Apply` / `Balanced · 6 GB` / `Reset recommended` error (`Invalid value for Draw distance scale`):**
+  - `crates/larp-game/src/settings.rs` defines `draw_scale` in 10 % steps (`60%`, `70%`, `80%`, `90%`, `100%`) and `crowd_density`/`traffic_density` in `50%`, `65%`, `75%`, `85%`, `100%`. `v1.4.0` emitted unsupported `75%`/`85%` draw-scale and `70%` density values on 6 GB and 8–12 GB presets.
+  - Updated `recommend.ts` and `LOWSPEC_PRESETS` (`main.ts`) to valid choices (**6 GB**: `draw_scale = 80%`, `crowd/traffic = 65%`; **8–12 GB**: `draw_scale = 90%` Mesh / `80%` NoMesh, `crowd/traffic = 75%` Mesh / `65%` NoMesh).
+  - Added an automated regression test (`launcher/tests/recommend.test.mjs`) that validates all 65 hardware-tier × preset combinations directly against `crates/larp-game/src/settings.rs`.
+
 ## LowSpec 1.4.0 - Smart Launcher, fast VRAM texture recovery (#3040), Extended Shadows (0+1+2), Hair/Local-Shadow fixes (#4932/#4057) & 16 GPU shaders (0 % shader cache rebuild)
 
 > **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`–`v1.3.0`). Existing users keep their warm `VSH2` shader cache without re-running `Prepare Shaders`.

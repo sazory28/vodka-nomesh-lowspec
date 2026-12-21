@@ -1,7 +1,7 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.4.0
+  VODKA NOMESH LOWSPEC v1.4.1
   Base: VODKA NoMesh 0.8.6 + backports selectivos VODKA 0.7.2-0.9.0
-  + VODKA Legacy (Tanda 3A) + Launcher Inteligente v1.4.0 + Fat LTO
+  + VODKA Legacy (Tanda 3A) + Launcher Inteligente v1.4.1 + Fat LTO
   Edicion optimizada para GPUs de 4-8 GB VRAM y tarjetas sin Mesh Shaders
   Compatible con AMD Radeon RX (5500/5600/5700/6000/7000/9000),
   NVIDIA GTX/RTX (1060/1660/2060/3060/4070...) e Intel Arc / APUs UMA
@@ -10,7 +10,7 @@
 
 IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
 ------------------------------------------------------
-- Incluye: vodka-launcher.exe (v1.4.0), vodka.exe (motor LowSpec v1.4.0
+- Incluye: vodka-launcher.exe (v1.4.1), vodka.exe (motor LowSpec v1.4.0
   con Fat LTO), la carpeta shader-replace/ (308 archivos verificados /
   238 contenedores DXIL), licencias y sumas de verificacion SHA-256.
 - NO incluye el juego (game_scarlett_master.exe), partidas guardadas
@@ -20,7 +20,7 @@ IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
   Debes tener tu propia copia del juego en tu PC.
 
 
-NOVEDADES PRINCIPALES DE v1.4.0
+NOVEDADES PRINCIPALES DE v1.4.1
 -------------------------------
 1. CARGA RAPIDA DE TEXTURAS EN CARROS Y PEATONES (#3040 + --stream-budget 3000):
    - Recuperacion rapida de presion de VRAM y proteccion de bandas cercanas:
@@ -38,7 +38,7 @@ NOVEDADES PRINCIPALES DE v1.4.0
    - Corregida la normalizacion (/9) en sombras locales (#4057), 100 %
      compatible con AMD RDNA1+ y NVIDIA Pascal+.
 
-3. 16 NUEVOS SHADERS GPU + MOTOR v1.4.0 (0 % RECONSTRUCCION CACHE VSH2):
+3. 16 NUEVOS SHADERS GPU + MOTOR v1.4.1 (0 % RECONSTRUCCION CACHE VSH2):
    - Tanda 3A: CS_Gather_Classified_17/_1/_16/_0 (2.2x mas rapidos) y
      familia CS_MatMul* (4.4x-17.3x mas rapidos), sin float16_t para
      compatibilidad universal AMD + NVIDIA.
@@ -51,7 +51,7 @@ NOVEDADES PRINCIPALES DE v1.4.0
    - 0 % invalidacion de cache VSH2: al actualizar desde v1.0.0-v1.3.0
      NO necesitas volver a ejecutar "Preparar shaders".
 
-4. LAUNCHER INTELIGENTE v1.4.0 (12 IDIOMAS):
+4. LAUNCHER INTELIGENTE v1.4.1 (12 IDIOMAS):
    - Autodeteccion D3D12/DXGI real por PC (fabricante, VRAM real y budget
      DXGI, APUs UMA, Mesh Shaders/RT nativos, nucleos fisicos/logicos y RAM).
    - "Recomendado para este PC" y "Restablecer recomendados" unificados:
@@ -65,7 +65,7 @@ NOVEDADES PRINCIPALES DE v1.4.0
 
 COMO ACTUALIZAR DESDE v1.0.0 - v1.3.0 SIN PERDER PARTIDAS NI CACHE
 ------------------------------------------------------------------
-Actualizar a v1.4.0 es completamente seguro y NO borra tus partidas,
+Actualizar a v1.4.1 es completamente seguro y NO borra tus partidas,
 ajustes, fotos, mods ni tu cache de shaders:
 
   PASO 0 — CIERRA TODO Y HAZ UN RESPALDO RAPIDO (RECOMENDADO)
@@ -75,7 +75,7 @@ ajustes, fotos, mods ni tu cache de shaders:
        (data\screenshots\) y ajustes (data\7952987A\settings.ini).
 
   OPCION A — ACTUALIZAR ENCIMA DE TU CARPETA ACTUAL (RECOMENDADA)
-    El ZIP de v1.4.0 NUNCA contiene ni sobrescribe:
+    El ZIP de v1.4.1 NUNCA contiene ni sobrescribe:
       - data\               (tus partidas, settings.ini y fotos PNG)
       - cache\              (tu cache de shaders y pipelines compilados)
       - mods\               (tus mods instalados)
@@ -85,18 +85,18 @@ ajustes, fotos, mods ni tu cache de shaders:
     Pasos:
     1. Abre tu carpeta actual de Vodka-NoMesh-LowSpec.
     2. Borra UNICAMENTE la carpeta "shader-replace\" antigua (para dejar
-       limpios los 308 archivos nuevos de v1.4.0). NO borres nada mas.
-    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.4.0-win64.zip
+       limpios los 308 archivos nuevos de v1.4.1). NO borres nada mas.
+    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.4.1-win64.zip
        dentro de esa misma carpeta y acepta "Reemplazar archivos".
     4. Abre vodka-launcher.exe. Si quieres aplicar las nuevas mejoras
        recomendadas para tu GPU (sombras extendidas, --stream-budget 3000,
        HLX FSR 4 Full), pulsa "Aplicar" en "Recomendado para este PC" y
        luego "Jugar".
-       - NO necesitas volver a ejecutar "Preparar shaders": v1.4.0 mantiene
+       - NO necesitas volver a ejecutar "Preparar shaders": v1.4.1 mantiene
          0 % de invalidacion de cache VSH2.
 
   OPCION B — INSTALACION LIMPIA EN CARPETA NUEVA CONSERVANDO TODO
-    1. Extrae vodka-nomesh-lowspec-v1.4.0-win64.zip en una carpeta nueva
+    1. Extrae vodka-nomesh-lowspec-v1.4.1-win64.zip en una carpeta nueva
        (por ejemplo C:\VodkaLowSpec-1.4\).
     2. Copia desde tu carpeta anterior:
        - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, fsr-hlx\,
@@ -130,7 +130,7 @@ HELIXSR 3.4.1 (HLX FSR 4.1.2 FULL Y LITE) EN 1 CLIC (OPCIONAL RECOMENDADO)
 VERIFICACION DE INTEGRIDAD (SHA-256)
 ------------------------------------
 Ejecuta en PowerShell dentro de la carpeta del paquete:
-  Get-FileHash vodka-nomesh-lowspec-v1.4.0-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
+  Get-FileHash vodka-nomesh-lowspec-v1.4.1-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
 
 Compara los resultados con SHA256SUMS.txt incluido en la pagina del release.
 Si Windows Defender SmartScreen muestra "Windows protegio su PC", es normal

@@ -195,9 +195,9 @@ export function recommend(hw?: Hardware): Recommendation | null {
       sharpening: '0.4',
       resolution: res1080 ? '1920x1080' : '1664x936',
       textureDetail: 'default',
-      drawScale: hasNativeMesh ? '85%' : '80%',
-      crowdDensity: hasNativeMesh ? '75%' : '70%',
-      trafficDensity: hasNativeMesh ? '75%' : '70%',
+      drawScale: hasNativeMesh ? '90%' : '80%',
+      crowdDensity: hasNativeMesh ? '75%' : '65%',
+      trafficDensity: hasNativeMesh ? '75%' : '65%',
       budget: null,
       shadowMesh: hasNativeMesh ? 'off' : 'extended',
       ambientProfile: hasNativeRt ? 'stock' : 'balanced',
@@ -216,7 +216,7 @@ export function recommend(hw?: Hardware): Recommendation | null {
 
   // Tier 5: 6 GB LowSpec cards (RX 5600 XT 6 GB, GTX 1660 / 1060 6 GB, RTX 2060 6 GB)
   // Validated on RX 5600 XT 6 GB: 1664x936, FSR/DLSS Quality, HLX FSR 4 Full (when verified),
-  // Extended shadows (keep=3, 0+1+2), -1 textures, 75%/65%/65%, --stream-budget 3000.
+  // Extended shadows (keep=3, 0+1+2), -1 textures, 80%/65%/65%, --stream-budget 3000.
   return {
     preset: 'balanced',
     upscaler,
@@ -224,7 +224,7 @@ export function recommend(hw?: Hardware): Recommendation | null {
     sharpening: '0.5',
     resolution: '1664x936',
     textureDetail: '1 level down',
-    drawScale: '75%',
+    drawScale: '80%',
     crowdDensity: '65%',
     trafficDensity: '65%',
     budget: 3000,

@@ -25,7 +25,7 @@ test('RX 5600 XT 6 GB gets the validated LowSpec v1.4.0 profile (Extended shadow
   assert.equal(plan.upscalerMode, 'quality')
   assert.equal(plan.resolution, '1664x936')
   assert.equal(plan.textureDetail, '1 level down')
-  assert.equal(plan.drawScale, '75%')
+  assert.equal(plan.drawScale, '80%')
   assert.equal(plan.crowdDensity, '65%')
   assert.equal(plan.trafficDensity, '65%')
   assert.equal(plan.budget, 3000)
@@ -180,7 +180,7 @@ test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with
   const s = ui(card('AMD Radeon RX 5600 XT', 6, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }))
   const html = s.renderLowSpecPresetBar()
   assert.match(html, /data-lowspec-preset="pc"/)
-  assert.match(html, /1664x936.*HLX FSR 4 Full.*Extended shadows.*75%.*65%/)
+  assert.match(html, /1664x936.*HLX FSR 4 Full.*Extended shadows.*80%.*65%/)
   assert.equal(s.config.launch.resolution, '1280x720')
   assert.deepEqual(s.pendingSettingWrites, {})
 
@@ -196,7 +196,7 @@ test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with
   assert.equal(s.activeLowSpecPreset(s.pcPreset()), 'pc')
 
   // Mutate settings, then Reset recommended -> must restore the EXACT PC profile (HLX FSR 4 Full + Extended shadows!)
-  s.values.draw_scale = '85%'
+  s.values.draw_scale = '90%'
   s.config.launch.lowspecFsrVariant = 'standard'
   s.config.launch.lowspecShadowMesh = 'far'
   s.config.launch.lowspecFramePacing = true
@@ -208,7 +208,7 @@ test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with
   assert.equal(s.config.launch.lowspecFramePacing, false)
   assert.equal(s.config.launch.streamBudget, 3000)
   assert.equal(s.values.upscaler, 'fsr')
-  assert.equal(s.values.draw_scale, '75%')
+  assert.equal(s.values.draw_scale, '80%')
   assert.equal(s.values.custom, undefined)
   assert.equal(s.activeLowSpecPreset(s.pcPreset()), 'pc')
 })
@@ -238,5 +238,69 @@ test('all hardware tiers request engine-supported copy budgets and AMD slot coun
     assert.ok(s.config.launch.lowspecCopyCapPct >= 40 && s.config.launch.lowspecCopyCapPct <= 80)
     assert.equal(s.config.launch.lowspecMeshSlots, 16)
     assert.equal(s.config.launch.useMfgUnlocker, false)
+  }
+})
+
+test('every hardware tier and LowSpec preset only writes choices valid in crates/larp-game/src/settings.rs', async () => {
+  const settingsRs = readFileSync(new URL('../../crates/larp-game/src/settings.rs', import.meta.url), 'utf8')
+  const extractConstChoices = name => {
+    const m = settingsRs.match(new RegExp(`const ${name}: &\\[Choice\\] = &\\[([\\s\\S]*?)\\];`))
+    assert.ok(m, `Expected ${name} in settings.rs`)
+    return new Set([...m[1].matchAll(/c\("([^"]+)"/g)].map(x => x[1]))
+  }
+  const extractSettingChoices = key => {
+    const idx = settingsRs.indexOf(`key: "${key}"`)
+    assert.ok(idx >= 0, `Expected key "${key}" in settings.rs`)
+    const block = settingsRs.slice(idx, idx + 2000)
+    const m = block.match(/choices:\s*(?:&\[([\s\S]*?)\]|([A-Z_]+)),/)
+    assert.ok(m, `Expected choices for "${key}" in settings.rs`)
+    if (m[2]) return extractConstChoices(m[2])
+    return new Set([...m[1].matchAll(/c\("([^"]+)"/g)].map(x => x[1]))
+  }
+  const validByKey = new Map([
+    ['upscaler', extractSettingChoices('upscaler')],
+    ['upscaler_mode', extractSettingChoices('upscaler_mode')],
+    ['upscaler_sharpening', extractSettingChoices('upscaler_sharpening')],
+    ['frame_generation', extractSettingChoices('frame_generation')],
+    ['frame_generator', extractSettingChoices('frame_generator')],
+    ['texture_detail', extractSettingChoices('texture_detail')],
+    ['motion_blur', extractSettingChoices('motion_blur')],
+    ['depth_of_field', extractSettingChoices('depth_of_field')],
+    ['heat_haze', extractSettingChoices('heat_haze')],
+    ['draw_scale', extractSettingChoices('draw_scale')],
+    ['crowd_density', extractSettingChoices('crowd_density')],
+    ['traffic_density', extractSettingChoices('traffic_density')],
+  ])
+  const validResolutions = extractSettingChoices('resolution')
+
+  const cards = [
+    card('RX 580', 4, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }),
+    card('AMD Radeon 780M Graphics', 0.5, 16, 16, 0x1002, { uma: true, vramBudgetBytes: 5.5 * 2 ** 30, meshShaders: true, rayTracing: true }),
+    card('RX 5600 XT', 6, 4, 16, 0x1002, { meshShaders: false, rayTracing: false }),
+    card('RX 5600 XT', 6, 12, 8, 0x1002, { meshShaders: false, rayTracing: false }),
+    card('AMD Radeon RX 5600 XT', 6, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }),
+    card('RTX 2060', 6, 12, 16, 0x10de, { meshShaders: true, rayTracing: true }),
+    card('RX 5700 XT', 8, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }),
+    card('GTX 1070', 8, 12, 16, 0x10de, { meshShaders: false, rayTracing: false }),
+    card('RX 6600 XT', 8, 12, 16, 0x1002, { meshShaders: true, rayTracing: true }),
+    card('RTX 3060', 12, 12, 16, 0x10de, { meshShaders: true, rayTracing: true }),
+    card('RTX 4070', 12, 12, 16, 0x10de, { meshShaders: true, rayTracing: true }),
+    card('RX 7900 XT', 20, 16, 32, 0x1002, { meshShaders: true, rayTracing: true }),
+    card('AMD Radeon RX 9070 XT', 16, 16, 32, 0x1002, { meshShaders: true, rayTracing: true }),
+  ]
+
+  for (const hw of cards) {
+    const s = ui(hw)
+    for (const presetId of ['pc', 'balanced', 'performance', 'quality', 'ultrasafe']) {
+      s.pendingSettingWrites = {}
+      await s.applyLowSpecPreset(presetId)
+      assert.ok(validResolutions.has(s.config.launch.resolution), `${hw.gpu}/${presetId}: invalid resolution ${s.config.launch.resolution}`)
+      for (const [key, val] of Object.entries(s.pendingSettingWrites)) {
+        if (val === 'default') continue
+        const allowed = validByKey.get(key)
+        assert.ok(allowed, `Unexpected setting key "${key}" in ${hw.gpu}/${presetId}`)
+        assert.ok(allowed.has(val), `${hw.gpu}/${presetId}: invalid value "${val}" for ${key} (allowed: ${[...allowed].join(', ')})`)
+      }
+    }
   }
 })

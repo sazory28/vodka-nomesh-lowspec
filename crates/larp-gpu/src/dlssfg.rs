@@ -363,7 +363,7 @@ fn fsr_version() -> String {
 }
 
 /// What was asked for.
-fn asked() -> u32 {
+pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
@@ -1404,15 +1404,18 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present(shown);
+            self.present(host, shown);
         }
     }
 
-    fn present(&self, shown: Shown) {
+    fn present(&self, host: &Host, shown: Shown) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let (sync_interval, flags) = crate::host::present_params();
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        let result = unsafe { self.swap_chain.Present(sync_interval, flags) };
+        let result = {
+            let _guard = host.present_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: our swap chain, whose current buffer a list on the queue writes.
+            unsafe { self.swap_chain.Present(sync_interval, flags) }
+        };
         crate::benchmark::present_result(matches!(shown, Shown::Generated(_)), result.0);
         crate::host::presented(result);
         if result.0 == 0 { PRESENTED.fetch_add(1, Relaxed); }

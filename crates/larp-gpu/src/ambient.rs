@@ -1059,7 +1059,23 @@ void mean(uint tid : SV_GroupIndex) {
                 no_ray != 0 && camera_valid != 0 && meta.z == 1.0 && adjacent && recent.a > 0.0 && !cut);
             cells[MEAN_META + 3] = float4(camera_forward.xyz, held);
             cells[MEAN_META] = float4(asfloat(frame_lo), asfloat(frame_hi), float(camera_valid), asfloat(time_ms));
+#ifdef TURN_DIFFUSE
+            // Store only uncorrected radiance history. Never feed the raised output back.
+            float4 origin = cells[MEAN_META + 1];
+            float travel = length(origin.xyz - camera_at.xyz);
+            float anchor = 0.0;
+            if (held > 0.0 && finite1(travel) && finite1(origin.w) && finite4(was) && was.a > 0.0) {
+                float loss = max(dot(was.rgb - now, LUMA), 0.0);
+                anchor = min(0.08, max(origin.w * exp2(-seconds / 5.0 - travel), loss * 0.25));
+            } else if (adjacent && !cut && camera_valid != 0 && no_ray != 0 && meta.z == 1.0 &&
+                       seconds <= 0.5 && travel < 1.25 && finite1(origin.w) &&
+                       dot(previous.xyz, camera_forward.xyz) >= 0.5) {
+                anchor = clamp(origin.w, 0.0, 0.08) * exp2(-seconds / 5.0 - travel);
+            }
+            cells[MEAN_META + 1] = float4(camera_at.xyz, anchor);
+#else
             cells[MEAN_META + 1] = camera_at;
+#endif
         }
     }
 }
@@ -1588,6 +1604,20 @@ void raise(uint3 at : SV_DispatchThreadID) {
     was = limit_probe_light(was, found, most, no_ray);
     // Never under `least` times the estimate (1 without rays; the band's with them).
     float3 now = max(was, found * least);
+#ifdef TURN_DIFFUSE
+    // Only lift weak diffuse light. Keep the specular cap tied to the original estimate.
+    float4 stamp = cells[MEAN_META];
+    // Resolve can run before the current frame's radiance pass.
+    uint stamp_lo = asuint(stamp.x), stamp_hi = asuint(stamp.y);
+    bool fresh = stamp_lo == frame_lo && stamp_hi == frame_hi;
+    fresh = fresh || (stamp_lo == 0xffffffffu ? frame_lo == 0 && frame_hi == stamp_hi + 1
+                                               : frame_lo == stamp_lo + 1 && frame_hi == stamp_hi);
+    if (no_ray != 0 && stamp.z == 1.0 && fresh && time_ms - asuint(stamp.w) <= 500u) {
+        float support = cells[MEAN_META + 1].w * level * open;
+        if (finite1(support) && support > 0.0 && dot(now, LUMA) < support)
+            now = lerp(now, max(now, support), 1.0 - smoothstep(0.5 * support, support, dot(now, LUMA)));
+    }
+#endif
     light[p] = pack(now);
 #ifdef SPEC_PROBE_CAP
     if (no_ray != 0 && SPEC_CAP_MUL > 0.0) {
@@ -1736,7 +1766,13 @@ fn turn_hold_enabled() -> bool {
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
     let mut root: Option<ID3D12RootSignature> = None;
-    let turn_hold_def = if turn_hold_enabled() { "#define TURN_HOLD\n" } else { "" };
+    let turn_hold_def = if !turn_hold_enabled() {
+        ""
+    } else if std::env::var("LARP_AMBIENT_TURN_DIFFUSE").as_deref() == Ok("1") {
+        "#define TURN_HOLD\n#define TURN_DIFFUSE\n"
+    } else {
+        "#define TURN_HOLD\n"
+    };
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
         let code = crate::host::compile(
             &format!("#define {part}\n{turn_hold_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
@@ -2578,6 +2614,8 @@ mod tests {
         let passes = [
             ("KEEP", s!("keep")),
             ("KEEP", s!("mean")),
+            ("KEEP\n#define TURN_HOLD\n#define TURN_DIFFUSE", s!("mean")),
+            ("RAISE\n#define TURN_HOLD\n#define TURN_DIFFUSE\n#define FAST_RESOLVE\n#define PROBE_Z_CACHE\n#define SPEC_PROBE_CAP\n#define SPEC_CAP_MUL 1.0", s!("raise")),
             ("PLACE", s!("place")),
             ("GATHER", s!("gather")),
             ("PLACE\n#define COHERENT_GATHER", s!("place")),

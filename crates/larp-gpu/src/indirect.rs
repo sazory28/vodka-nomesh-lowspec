@@ -593,6 +593,99 @@ pub(crate) const PART: u32 = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
 pub(crate) const PART_BYTES: u64 = size_of::<D3D12_DISPATCH_ARGUMENTS>() as u64;
 const SPLIT_BYTES: u64 = SPLIT as u64 * PART_BYTES;
 
+pub(crate) fn adaptive_split_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_INDIRECT_ADAPTIVE_SPLIT").is_ok_and(|s| s.trim() == "1"))
+}
+
+/// Only one-dimensional lists with a known entry layout. A texture by
+/// itself says nothing about how many times the writer can append a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileList {
+    Gather,
+    DecalReduce,
+    DecalResolve,
+}
+
+// Two equal lists, each one word per 16x16 tile. List 1 starts at
+// tilesW * tilesH (940c2635dc1312f4). Both index within their list by
+// group >> 3, or >> 2 for checkerboarding.
+pub(crate) fn gather_groups((w, h): (u32, u32), mask: (u32, u32), list_bytes: u64) -> Option<u64> {
+    let grid = (w.div_ceil(16), h.div_ceil(16));
+    let tiles = u64::from(grid.0) * u64::from(grid.1);
+    (tiles != 0 && mask == grid && list_bytes == tiles * 2 * 4).then_some(tiles * 8)
+}
+
+// One word and one four-word mask per 8x8 group. The two variants
+// walk the same allocation from opposite ends. Allow 16x16 padding.
+pub(crate) fn decal_groups((w, h): (u32, u32), list_bytes: u64, mask_bytes: u64) -> Option<u64> {
+    let dense = u64::from(w.div_ceil(8)) * u64::from(h.div_ceil(8));
+    let padded = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16)) * 4;
+    [dense, padded].into_iter().find(|&n| n != 0 && list_bytes == n * 4 && mask_bytes == n * 16)
+}
+
+fn parts_for_groups(groups: u64) -> u32 {
+    let parts = groups.div_ceil(u64::from(PART));
+    if parts == 0 { SPLIT } else { parts.min(u64::from(SPLIT)) as u32 }
+}
+
+fn tile_list(hash: &str, threads: Option<[u32; 3]>) -> Option<TileList> {
+    Some(match (hash, threads) {
+        ("2dc364df5d3278b8" | "940c2635dc1312f4", Some([8, 4, 1])) => TileList::Gather,
+        ("1f1fbd86759b3da2" | "b96880482a17f632", Some([64, 1, 1])) => TileList::DecalReduce,
+        ("c4183d3cbee28e8e" | "e4a9f58e3acfcf7b", Some([64, 1, 1])) => TileList::DecalResolve,
+        // The shadow counts depend on content. Neither a reflection
+        // texture (possibly half size) nor Transmission establishes the
+        // writer's grid. This also leaves redirected water unchanged.
+        _ => return None,
+    })
+}
+
+/// Precomputed immutable indirect-execution decisions on finished pipelines
+/// (adapted from skuza-oss/vodka 59c056f5). Runtime switches, dispatch shape,
+/// bound views, and water extent still gate each use.
+pub(crate) struct PipelineFlags {
+    pub(crate) bound: Option<Bound>,
+    pub(crate) guarded: bool,
+    pub(crate) local_lights_20: bool,
+    pub(crate) water_resolve: bool,
+    pub(crate) hair_resolve: bool,
+    pub(crate) rr_view: bool,
+    pub(crate) rr_hit_distance: bool,
+    pub(crate) split_flags: SplitFlags,
+    layout: Option<TileList>,
+    #[cfg(feature = "diagnostics")]
+    pub(crate) check_tag: u32,
+}
+
+impl PipelineFlags {
+    pub(crate) fn new(stages: &[crate::pipeline::host::Stage]) -> Self {
+        let first = stages.first();
+        let hash = first.map_or("", |s| s.shader.hash.as_str());
+        Self {
+            bound: first.and_then(|_| bounded(hash)),
+            guarded: first.is_some() && guarded(hash),
+            local_lights_20: hash == LOCAL_LIGHTS_20,
+            water_resolve: hash.eq_ignore_ascii_case("9a33a94e28209a2f"),
+            hair_resolve: crate::hairtables::resolves(hash),
+            rr_view: stages.iter().any(|s| s.shader.hash == "71883e40620a567a"),
+            rr_hit_distance: stages.iter().any(|s| s.shader.hash == "63381c3250b287fa"),
+            split_flags: split_flags(hash),
+            layout: tile_list(hash, first.and_then(|s| s.translated().threads)),
+            #[cfg(feature = "diagnostics")]
+            check_tag: hash.get(..8).and_then(|s| u32::from_str_radix(s, 16).ok()).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn active_parts(&self, enabled: bool, inspect: impl FnOnce(TileList) -> Option<u64>) -> u32 {
+        if enabled {
+            self.layout.and_then(inspect).map_or(SPLIT, parts_for_groups)
+        } else {
+            SPLIT
+        }
+    }
+}
+
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
 /// (`larp_shader::emit::USER_GROUP_BASE`), from [`OVER`] or a large
@@ -603,13 +696,13 @@ const SPLIT_BYTES: u64 = SPLIT as u64 * PART_BYTES;
 pub(crate) fn bound_split(
     list: &HostList,
     src: (&ID3D12Resource, u64),
-    hash: &str,
+    flags: SplitFlags,
 ) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, PART_BYTES as u32, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
     let (dst, at) = list.indirect_slot(SPLIT_BYTES)?;
-    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, split_flags(hash)).then_some((dst, at))
+    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, flags.0).then_some((dst, at))
 }
 
 /// Bits of the clamp's `has_count`.
@@ -617,12 +710,17 @@ const IN_PARTS: u32 = 4;
 /// Bit 6 in diagnostics builds. A zero mask compiles the probe out of HLSL.
 const FINAL_GATHER: u32 = if cfg!(feature = "diagnostics") { 64 } else { 0 };
 
-fn split_flags(hash: &str) -> u32 {
-    if FINAL_GATHER != 0 && matches!(hash, "2dc364df5d3278b8" | "940c2635dc1312f4") {
+/// Split scratch reservations must always use IN_PARTS. Keep unrelated clamp
+/// flags out of this recording path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SplitFlags(u32);
+
+fn split_flags(hash: &str) -> SplitFlags {
+    SplitFlags(if FINAL_GATHER != 0 && matches!(hash, "2dc364df5d3278b8" | "940c2635dc1312f4") {
         IN_PARTS | FINAL_GATHER
     } else {
         IN_PARTS
-    }
+    })
 }
 
 /// The check of a record executed as made ([`record_check`]).
@@ -1136,11 +1234,11 @@ mod tests {
         assert!(OVER.windows(2).all(|pair| pair[0] < pair[1]));
         for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
             assert_eq!(bounded(hash), None, "{hash}");
-            assert_eq!(split_flags(hash), IN_PARTS | FINAL_GATHER);
+            assert_eq!(split_flags(hash).0, IN_PARTS | FINAL_GATHER);
         }
         for hash in OVER {
             if !matches!(*hash, "2dc364df5d3278b8" | "940c2635dc1312f4") {
-                assert_eq!(split_flags(hash), IN_PARTS);
+                assert_eq!(split_flags(hash).0, IN_PARTS);
             }
         }
         for (width, height, parts) in [
@@ -1324,7 +1422,7 @@ mod tests {
                 (&upload, 0),
                 None,
                 (2, PART_BYTES as u32, 1),
-                split_flags("2dc364df5d3278b8")
+                split_flags("2dc364df5d3278b8").0
             ));
             list.ResourceBarrier(&[
                 transition(&dst, uav, D3D12_RESOURCE_STATE_COPY_SOURCE),
@@ -1385,7 +1483,7 @@ mod tests {
             bound_guarded(&clamp, (&src, 0), PART_BYTES as u32, 1, None)
         } else {
             assert_eq!(N, SPLIT as usize);
-            bound_split(&clamp, (&src, 0), hash)
+            bound_split(&clamp, (&src, 0), split_flags(hash))
         }.unwrap();
         clamp.close();
         host.execute(&[&clamp]);

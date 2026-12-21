@@ -1284,7 +1284,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
-    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    crate::barriers::wait_for_copy(list, crate::barriers::Wait::CopyBefore, &from.buffer, Some(&to.buffer));
     list.note_gpu_work();
     list.bump_indirect_epoch();
     // SAFETY: an open list; the ranges lie in the live buffers (checked
@@ -1320,7 +1320,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
-    crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+    crate::barriers::wait_for_copy(list, crate::barriers::Wait::CopyAfter, &from.buffer, Some(&to.buffer));
     true
 }
 
@@ -1438,6 +1438,30 @@ pub(crate) struct CopyLocation {
     footprint: crate::resource::PlacedFootprint,
 }
 
+const COPY_FOOTPRINT: u32 = 1;
+
+/// Snapshot a hair colour table's CPU footprint immediately on the recording
+/// thread so deferred thin-list translation still sees the recorded bytes even
+/// if the title reuses the source buffer before translation or submission.
+pub(super) fn snapshot_hair_footprint(dst: &CopyLocation, src: &CopyLocation) -> Option<Box<[u8]>> {
+    if src.kind != COPY_FOOTPRINT
+        || !crate::hairtables::read_at_recording(dst.kind == COPY_FOOTPRINT, dst.resource as usize)
+    {
+        return None;
+    }
+    let bytes = src.footprint.bytes()?;
+    let len = usize::try_from(bytes).ok()?;
+    let data = buffer_range(src.resource, src.footprint.offset, bytes)?;
+    if crate::regions::owned(data as usize, len) {
+        return None;
+    }
+    let mut snapshot = Vec::new();
+    snapshot.try_reserve_exact(len).ok()?;
+    snapshot.resize(len, 0);
+    crate::host::fill_at_recording(snapshot.as_mut_ptr(), data, len);
+    Some(snapshot.into_boxed_slice())
+}
+
 /// Texture to texture on the GPU; buffer to texture through an upload
 /// buffer filled at submission. Texture to buffer (read back) is not done
 /// yet.
@@ -1450,10 +1474,24 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    copy_texture_region_snapshot(this, dst, x, y, z, src, source_box, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn copy_texture_region_snapshot(
+    this: This,
+    dst: *const CopyLocation,
+    x: u32,
+    y: u32,
+    z: u32,
+    src: *const CopyLocation,
+    source_box: *const [u32; 6],
+    snapshot: Option<&[u8]>,
+) {
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
-    const FOOTPRINT: u32 = 1;
+    const FOOTPRINT: u32 = COPY_FOOTPRINT;
     // SAFETY: the title passes both locations (null is tolerated).
     let (Some(list), Some(&dst), Some(&src)) = (host_list(this), unsafe { dst.as_ref() }, unsafe {
         src.as_ref()
@@ -1519,7 +1557,16 @@ extern "system" fn copy_texture_region(
             };
             // The list owns this mapped D3D12 upload buffer. Wine can report
             // its address as MEM_FREE, so use the host-upload path.
-            list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            if let Some(captured) = snapshot.filter(|s| s.len() == bytes as usize) {
+                // SAFETY: `staging` is a live upload allocation of `bytes` bytes
+                // owned by `list`, disjoint from the recording-thread snapshot.
+                unsafe { std::ptr::copy_nonoverlapping(captured.as_ptr(), staging, captured.len()) };
+            } else if crate::hairtables::read_at_recording(dst.kind == FOOTPRINT, dst.resource as usize) {
+                // The title may reuse the source for next frame's rows before submission.
+                list.fill_now(staging, data, bytes as usize);
+            } else {
+                list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            }
             (buffer, 0)
         };
         from.resource = buffer.as_raw().cast_const().cast();
@@ -1607,7 +1654,7 @@ fn owned_footprint_source(
     #[cfg(feature = "diagnostics")]
     crate::regions::on_card(0, data as usize, bytes as usize);
     let at = shadow.offset(data);
-    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    crate::barriers::wait_for_copy(list, crate::barriers::Wait::CopyBefore, &shadow.buffer, None);
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
     }
@@ -1694,7 +1741,7 @@ fn read_back(
         to.resource = buffer.as_raw().cast_const().cast();
         to.footprint = placed;
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
-        crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+        crate::barriers::wait_for_copy_dest(list, crate::barriers::Wait::CopyBefore, &buffer);
         // SAFETY: an open list; both locations in the host's layout, naming
         // a live texture and the live host copy, which the list keeps; the
         // footprint lies in the copy (checked above); the box is the
@@ -1703,7 +1750,7 @@ fn read_back(
             list.list
                 .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
         };
-        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+        crate::barriers::wait_for_copy_dest(list, crate::barriers::Wait::CopyAfter, &buffer);
         return Ok(());
     }
     let buffer = host.read_back_buffer(crate::hostmem::Pool::ReadBack, size).ok_or("no read-back buffer")?;
@@ -1811,7 +1858,7 @@ pub(crate) fn copy_into_block(
     if let Some([to_barrier, _]) = bracket {
         crate::barriers::record_textures(&list.list, &[to_barrier]);
     } else if copy.rest().is_none() {
-        crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+        crate::barriers::wait_for_block(list, crate::barriers::Wait::CopyBefore, Some(layout));
     }
     list.note_gpu_work();
     list.bump_indirect_epoch();
@@ -1833,7 +1880,7 @@ pub(crate) fn copy_into_block(
     if let Some([_, from_barrier]) = bracket {
         crate::barriers::record_textures(&list.list, &[from_barrier]);
     } else if copy.rest().is_none() {
-        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+        crate::barriers::wait_for_block(list, crate::barriers::Wait::CopyAfter, Some(layout));
     }
     list.keep(buffer);
     true

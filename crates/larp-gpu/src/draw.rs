@@ -4531,6 +4531,19 @@ impl State {
         ready
     }
 
+    /// Remember the two colour textures bound by the hair resolve (#4932).
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
         self.heaps
@@ -5899,6 +5912,9 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        if p.indirect.hair_resolve {
+            self.note_hair_tables();
         }
         if !self.bind(list, p, true) {
             #[cfg(feature = "diagnostics")]
@@ -8245,13 +8261,13 @@ impl State {
         if !crate::rr::ready() {
             return;
         }
-        if p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
+        if p.indirect.rr_view {
             let words = self.probe_view_words(true, 1, 152, 0, 120);
             if !words.is_empty() {
                 crate::rr::note_view(&words);
             }
         }
-        if p.stages.iter().any(|s| s.shader.hash == "63381c3250b287fa")
+        if p.indirect.rr_hit_distance
             && let Some(resource) = self.resolve_table_resource(true, 1, 56)
         {
             crate::rr::note_hit_distance(resource);
@@ -10295,6 +10311,61 @@ impl State {
 
 }
 
+// Only a full-size single-slice view can identify the screen grid here.
+fn split_extent(desc: &D3D12_RESOURCE_DESC) -> Option<(u32, u32)> {
+    let limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    let width = u32::try_from(desc.Width).ok()?;
+    (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1 && desc.MipLevels != 0
+        && (1..=limit).contains(&width) && (1..=limit).contains(&desc.Height))
+        .then_some((width, desc.Height))
+}
+
+fn split_texture(view: View, kind: ResourceType) -> Option<(u32, u32)> {
+    let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+    let resource = match (kind, view) {
+        (ResourceType::Srv, View::Shader(r, None)) | (ResourceType::Uav, View::Unordered(r, 0, None)) => r,
+        (ResourceType::Srv, View::Shader(r, Some(d)))
+            if d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32
+                && d[4] == 0 && d[5] != 0 && d[6] == 0 && d[7] == 0 => r,
+        (ResourceType::Uav, View::Unordered(r, 0, Some(d)))
+            if d[1] == D3D12_UAV_DIMENSION_TEXTURE2D.0 as u32 && d[2] == 0 && d[3] == 0 => r,
+        _ => return None,
+    };
+    let copy = crate::resource::host_copy_made(resource as This)?;
+    // SAFETY: the shared copy retains the texture.
+    split_extent(&unsafe { copy.texture.GetDesc() })
+}
+
+// Accept only the typed gather list or the raw/structured decal UAVs.
+// Require a complete view starting at element zero, with no counter.
+fn split_buffer(view: &View, kind: ResourceType, stride: u32) -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT};
+    let words: &[u32] = match (kind, view) {
+        (ResourceType::Srv, View::Shader(_, Some(d))) | (ResourceType::Uav, View::Unordered(_, 0, Some(d))) => d,
+        (ResourceType::Srv, View::Placed(false, r, d)) | (ResourceType::Uav, View::Placed(true, r, d))
+            if r[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 => d,
+        _ => return None,
+    };
+    let valid = match kind {
+        ResourceType::Srv => words[1] == D3D12_SRV_DIMENSION_BUFFER.0 as u32
+            && words[0] == DXGI_FORMAT_R32_UINT.0 as u32 && words[4..6] == [0, 0]
+            && words[7..9] == [0, 0],
+        ResourceType::Uav => words[1] == D3D12_UAV_DIMENSION_BUFFER.0 as u32
+            && words[2..4] == [0, 0] && words[6..8] == [0, 0]
+            && ((words[0] == 0 && words[5] == stride && words[8] == 0)
+                || (words[0] == DXGI_FORMAT_R32_TYPELESS.0 as u32 && words[5] == 0
+                    && words[8] == D3D12_BUFFER_UAV_FLAG_RAW.0 as u32)),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    let (at, bytes) = crate::descriptor::host::buffer_range(view)?;
+    let (base, size) = crate::descriptor::host::buffer_extent(view)?;
+    (base != 0 && at == base && bytes != 0 && bytes <= size && base.checked_add(size).is_some()).then_some(bytes)
+}
+
 impl State {
     /// Indirect execution of a one-argument signature of `kind` (PC
     /// numbering: 0 draw, 1 indexed draw, 2 dispatch, 10 mesh dispatch) with
@@ -10308,6 +10379,55 @@ impl State {
 
     pub(crate) fn indirect_binding(&self) -> (usize, usize, [usize; 2]) {
         (self.pipeline, self.host_pipeline, self.host_roots)
+    }
+
+    fn split_groups(&self, p: &HostPipeline, layout: crate::indirect::TileList) -> Option<u64> {
+        use crate::indirect::TileList;
+        use ResourceType::{Srv, Uav};
+        let stage = p.stages.first()?.translated();
+        // Table offsets in dwords, as in water_arguments. Never read a
+        // partial heap slot or an entry absent from the current program.
+        let view = |slot: u8, offset: u32, kind| {
+            if !stage.used.iter().any(|u| {
+                u.root == RootType::Table && u.slot == slot && u.kind == kind && u.table_offset_dwords == offset
+            }) {
+                return None;
+            }
+            let &Root::Table(table) = self.roots_ref(true).get(usize::from(slot))? else {
+                return None;
+            };
+            let heap = self.heap_of(table)?;
+            let handle = table.checked_add(u64::from(offset) * 4)?;
+            if heap.samplers() || heap.handle(heap.index(handle)?)? != handle {
+                return None;
+            }
+            crate::descriptor::view(handle)
+        };
+        match layout {
+            TileList::Gather => {
+                // Full-rate metadata and flags, never the half-size UAV.
+                let output = split_texture(view(1, 88, Uav)?, Uav)?;
+                if split_texture(view(1, 64, Srv)?, Srv)? != output {
+                    return None;
+                }
+                let mask = split_texture(view(0, 448, Srv)?, Srv)?;
+                let list = split_buffer(&view(1, 8, Srv)?, Srv, 4)?;
+                crate::indirect::gather_groups(output, mask, list)
+            }
+            TileList::DecalReduce | TileList::DecalResolve => {
+                // Reduce writes the list and masks only. Resolve also
+                // writes the G-buffer at the visibility texel coordinates.
+                let resolve = layout == TileList::DecalResolve;
+                let offset = if resolve { 24 } else { 8 };
+                let visibility = split_texture(view(1, offset, Srv)?, Srv)?;
+                if resolve && split_texture(view(1, 48, Uav)?, Uav)? != visibility {
+                    return None;
+                }
+                let masks = split_buffer(&view(1, offset + 8, Uav)?, Uav, 16)?;
+                let list = split_buffer(&view(1, offset + 16, Uav)?, Uav, 4)?;
+                crate::indirect::decal_groups(visibility, list, masks)
+            }
+        }
     }
 
     pub(crate) fn execute_indirect(
@@ -10394,6 +10514,9 @@ impl State {
             ));
             return false;
         }
+        if kind == DISPATCH && p.indirect.hair_resolve {
+            self.note_hair_tables();
+        }
         let (arguments, len, count) = (records.address, records.bytes, records.counter);
         if kind == INDEXED && !valid_index_view(self.index) { return false; }
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
@@ -10448,9 +10571,20 @@ impl State {
         } else {
             None
         };
-        let hash = based.and(p.stages.first()).map(|stage| stage.shader.hash.as_str());
-        let exempt = hash.and_then(crate::indirect::bounded)
-            .filter(|_| !water.is_some_and(|r| r.needs_split));
+        let mut exempt = based.and(p.indirect.bound)
+            .filter(|_| !water.as_ref().is_some_and(|r| r.needs_split));
+        let active_parts = if based.is_some() && exempt.is_none() && water.is_none() {
+            p.indirect.active_parts(
+                crate::indirect::adaptive_split_enabled(),
+                |layout| self.split_groups(p, layout),
+            )
+        } else {
+            crate::indirect::SPLIT
+        };
+        if active_parts == 1 {
+            // Use the existing direct path, including record_check in diagnostics.
+            exempt = Some(crate::indirect::Bound::Screen);
+        }
         let parts = based
             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         let (clamped, at, exec_kind, exec_stride) = {
@@ -10506,12 +10640,12 @@ impl State {
                 }
             } else if parts.is_some() {
                 ran_compute = true;
-                crate::indirect::bound_split(list, (&args.buffer, offset), hash.unwrap_or_default())
+                crate::indirect::bound_split(list, (&args.buffer, offset), p.indirect.split_flags)
                     .map(|(b, o)| (Some(b), o, kind, stride))
             } else if kind == DISPATCH
                 && max != 0
                 && crate::indirect::guard_enabled()
-                && p.stages.first().is_some_and(|s| crate::indirect::guarded(s.shader.hash.as_str()))
+                && p.indirect.guarded
             {
                 // Bound RT lighting records before ExecuteIndirect. Rebind the
                 // original compute root and pipeline after the clamp pass.
@@ -10521,7 +10655,7 @@ impl State {
                     .map(|(b, o)| {
                         static LOGGED: std::sync::Once = std::sync::Once::new();
                         LOGGED.call_once(|| tracing::info!("RT lighting dispatch guard recorded (LARP_GUARD_RT_DISPATCH=1)"));
-                        if p.stages[0].shader.hash.as_str() == crate::indirect::LOCAL_LIGHTS_20 {
+                        if p.indirect.local_lights_20 {
                             static LIGHTS: std::sync::Once = std::sync::Once::new();
                             LIGHTS.call_once(|| tracing::info!(
                                 shader = crate::indirect::LOCAL_LIGHTS_20, stride, max,
@@ -10543,7 +10677,6 @@ impl State {
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
             let checked = exempt.is_some() && {
-                let tag = p.stages.first().and_then(|s| u32::from_str_radix(s.shader.hash.get(..8)?, 16).ok());
                 // Only the lighting guard needs the original count. For split
                 // dispatches and expanded draws keep checking the executed copy.
                 let observed = if kind == DISPATCH && parts.is_none() && clamped.is_some() {
@@ -10551,7 +10684,7 @@ impl State {
                 } else {
                     (clamped.as_ref().unwrap_or(&args.buffer), at)
                 };
-                crate::indirect::record_check(list, observed, tag.unwrap_or(u32::MAX))
+                crate::indirect::record_check(list, observed, p.indirect.check_tag)
             };
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
@@ -10637,7 +10770,7 @@ impl State {
         let signature = &self.last_sig.2.as_ref().unwrap().0;
         if let Some((param, dword)) = parts {
             unsafe {
-                for part in 0..crate::indirect::SPLIT {
+                for part in 0..active_parts {
                     list.list.SetComputeRoot32BitConstant(param, part * crate::indirect::PART, dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, bounded, at, None, 0);
@@ -10697,7 +10830,7 @@ fn groups_of(p: &HostPipeline, threads: [u32; 3]) -> [u32; 3] {
 static BASED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 #[cfg(feature = "diagnostics")]
 #[repr(align(64))]
-struct SplitCounts(std::sync::Mutex<Option<crate::host::FastMap<String, u64>>>);
+struct SplitCounts(std::sync::Mutex<Option<crate::host::FastMap<usize, (Arc<crate::pipeline::Shader>, u64)>>>);
 #[cfg(feature = "diagnostics")]
 static SPLIT_BY: [SplitCounts; crate::list::RECORDING_SHARDS] =
     [const { SplitCounts(std::sync::Mutex::new(None)) }; crate::list::RECORDING_SHARDS];
@@ -10710,16 +10843,12 @@ fn note_based(exempt: Option<crate::indirect::Bound>, split: Option<&crate::pipe
     if let Some(b) = exempt {
         BASED[b as usize].fetch_add(1, Ordering::Relaxed);
     }
-    if let Some(p) = split {
-        let hash = p.stages.first().map_or("?", |s| s.shader.hash.as_str());
+    if let Some(first) = split.and_then(|p| p.stages.first()) {
+        // Count by stable identity here. Merge by display hash only at report time.
+        let shader = &first.shader;
         let mut by = SPLIT_BY[crate::list::recording_shard()].0.lock().unwrap_or_else(|e| e.into_inner());
         let by = by.get_or_insert_with(Default::default);
-        match by.get_mut(hash) {
-            Some(n) => *n += 1,
-            None => {
-                by.insert(hash.to_owned(), 1);
-            }
-        }
+        by.entry(Arc::as_ptr(shader) as usize).or_insert_with(|| (shader.clone(), 0)).1 += 1;
     }
 }
 
@@ -10732,8 +10861,8 @@ fn split_report(frames: f64) {
     let mut all = crate::host::FastMap::default();
     for shard in &SPLIT_BY {
         let by = shard.0.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
-        for (hash, n) in by {
-            *all.entry(hash).or_default() += n;
+        for (shader, n) in by.into_values() {
+            *all.entry(shader.hash.clone()).or_default() += n;
         }
     }
     let mut by: Vec<(String, u64)> = all.into_iter().collect();

@@ -1880,3 +1880,18 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 .version-picker p { color: var(--fg-subtle); line-height: 1.5; margin: 12px 0; }
 .version-picker .select-wrap { width: 100%; }
 .version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; justify-content: flex-end; }
+
+.pc-suggestion {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 10px;
+}
+.pc-suggestion > div { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.pc-suggestion strong { font-size: 14px; }
+.pc-suggestion small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.45; }
+.pc-suggestion small:first-of-type { opacity: .78; }

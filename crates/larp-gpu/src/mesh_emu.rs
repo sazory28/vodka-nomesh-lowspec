@@ -1726,6 +1726,15 @@ fn mesh_memory_limit(dedicated: u64, budget: u64) -> u64 {
     }
 }
 
+// UMA dedicated memory can be only a firmware reservation (#254).
+fn scratch_budget(dedicated: u64, local: u64, uma: bool) -> u64 {
+    if uma && local > 0 {
+        local.min(2 << 30)
+    } else {
+        mesh_memory_limit(dedicated, local)
+    }
+}
+
 fn next_slot_index(cursor: &AtomicUsize, slot_count: usize) -> usize {
     cursor.fetch_add(1, Ordering::Relaxed) % slot_count
 }
@@ -1761,7 +1770,19 @@ fn mesh_pool_allowed(size: u64, compact_size: u64, slots: usize, memory: u64) ->
 fn create_buffers(h: &Host) -> Option<Buffers> {
     let custom_bytes = mesh_output_size_for(std::env::var("LARP_MESH_EMU_MB").ok().as_deref());
 
-    let memory = mesh_memory_limit(h.adapter_memory(), h.video_memory_groups().map_or(0, |groups| groups[0][0]));
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: initialized node-zero descriptor of the requested type and size.
+    let uma = unsafe {
+        h.device.CheckFeatureSupport(
+            D3D12_FEATURE_ARCHITECTURE1,
+            (&raw mut arch).cast(),
+            std::mem::size_of_val(&arch) as u32,
+        )
+    }
+    .is_ok()
+        && arch.UMA.as_bool();
+    let budget = h.video_memory_groups().map_or(0, |groups| groups[0][0]);
+    let memory = scratch_budget(h.adapter_memory(), budget, uma);
     let preferred_ring = rx_ring_cap(
         mesh_ring_size(memory),
         h.is_amd() && !crate::host::on_wine(),
@@ -1855,16 +1876,21 @@ fn create_buffers(h: &Host) -> Option<Buffers> {
         } else {
             (prep, compact)
         }
+    } else if indexed_unpack_enabled() {
+        // Ordered indirect draws also initialize their header in phase 1.
+        (create_prep_compact_pipeline(&h.device), None)
     } else {
         (None, None)
     };
-    let ordered_index = if indexed_unpack_enabled() {
+    let ordered_index = if indexed_unpack_enabled() && prep_compact.is_some() {
         let pipeline = create_compact_pipeline(&h.device, ORDERED_INDEX_SOURCE, 7);
         if pipeline.is_none() {
             tracing::warn!("ordered mesh index compute pipeline unavailable; using baseline");
         }
         pipeline
-    } else { None };
+    } else {
+        None
+    };
     let (dummy_srv, dummy_srv_va) = create_dummy_srv(&h.device)?;
     let dispatch_sig = create_command_signature(&h.device, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12)?;
     let draw_sig = create_command_signature(&h.device, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16)?;
@@ -2646,6 +2672,17 @@ mod tests {
         assert!(compact_fits(44, 1, 1));
         assert!(!compact_fits(2 << 20, 4096, 256));
         assert!(compact_fits(2 << 20, 256, 256));
+    }
+
+    #[test]
+    fn uma_scratch_respects_local_budget() {
+        let reserved = 128 << 20;
+        assert_eq!(scratch_budget(reserved, 16 << 30, false), reserved);
+        assert_eq!(scratch_budget(reserved, 0, true), reserved);
+        assert_eq!(scratch_budget(reserved, 512 << 20, true), 512 << 20);
+        let budget = scratch_budget(reserved, 16 << 30, true);
+        assert!(mesh_pool_allowed(32 << 20, 8 << 20, 8, budget));
+        assert!(!mesh_pool_allowed(32 << 20, 8 << 20, 16, budget));
     }
 
     #[test]

@@ -437,6 +437,9 @@ pub(crate) struct Hosted {
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
     ready: AtomicBool,
+    /// A slot or loaded resource object can expose even an undrained texture.
+    /// Sticky across registry removal and reuse of the same Hosted.
+    slot_requested: AtomicBool,
     /// The submission whose lists its first drain's copy went ahead of (0:
     /// not drained yet): a list of a submission before it may run before
     /// the copy ([`hold`]).
@@ -682,6 +685,7 @@ impl Hosted {
             made: OnceLock::new(),
             kind,
             ready: AtomicBool::new(false),
+            slot_requested: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
             left: AtomicBool::new(false),
@@ -742,6 +746,7 @@ impl Hosted {
             made,
             kind: self.kind,
             ready: AtomicBool::new(false),
+            slot_requested: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
             left: AtomicBool::new(false),
@@ -789,6 +794,11 @@ impl Hosted {
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
+        // Both early SRVs (including cache hits) and loaded resource objects
+        // pass here. Mark before handing out the resource, even on failure.
+        if matches!(by, Maker::Slot) && !self.ready() {
+            self.slot_requested.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.made
             .get_or_init(|| {
                 // One made early is taken; one being made early is waited
@@ -901,6 +911,14 @@ impl Hosted {
     /// Whether it has had a drain (it is in the shader-read state).
     pub(crate) fn ready(&self) -> bool {
         self.ready.load(Relaxed)
+    }
+
+    /// Only a first drain with no possible earlier descriptor can bypass
+    /// the wait for compute lists already submitted under the submission lock.
+    pub(crate) fn private_upload(&self) -> bool {
+        !self.ready()
+            && self.sent.load(Relaxed) == 0
+            && !self.slot_requested.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Its drain is recorded: its copy went ahead of submission `number`'s
@@ -6012,6 +6030,27 @@ pub mod mips {
 #[cfg(test)]
 mod registry_tests {
     use super::*;
+
+    #[test]
+    fn first_drain_excludes_early_slots_and_partial_mip_drains() {
+        let h = Hosted::for_compaction_test(0);
+        h.failed_for_test();
+        assert!(h.texture(Maker::Thread).is_none());
+        assert!(h.texture(Maker::Drain).is_none());
+        assert!(h.private_upload());
+        assert!(h.texture(Maker::Slot).is_none());
+        assert!(!h.ready());
+        assert!(!h.private_upload());
+
+        let partial = Hosted::for_compaction_test(0);
+        partial.drained();
+        assert!(partial.ready());
+        assert_eq!(partial.sent.load(Relaxed), 0);
+        assert!(!partial.private_upload());
+        let shown = Hosted::for_compaction_test(0);
+        shown.set_sent(5);
+        assert!(!shown.private_upload());
+    }
 
     #[test]
     fn sent_advances_only_through_a_matching_texture_and_releases_each_predecessor() {

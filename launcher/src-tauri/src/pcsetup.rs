@@ -1424,7 +1424,12 @@ mod tests {
             },
             gpu: format!("Card {id}"),
             vendor,
+            device_id: 0,
             vram: 8 << 30,
+            vram_budget: None,
+            uma: None,
+            mesh_shaders: None,
+            ray_tracing: None,
             umd,
         };
         let second = || card(2, 0x10de, Some((32u64 << 48) | (15 << 16) | 7242));

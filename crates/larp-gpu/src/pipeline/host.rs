@@ -886,6 +886,8 @@ pub(crate) struct HostPipeline {
     pub(crate) root_unk: Option<windows::core::IUnknown>,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
+    /// Precomputed record-time indirect decisions for the selected stages.
+    pub(crate) indirect: crate::indirect::PipelineFlags,
     /// The vertex buffer slots it reads (bit per slot).
     pub(crate) slots: u32,
     pub(crate) inputs: Arc<[Input]>,
@@ -1772,6 +1774,7 @@ impl HostPipeline {
             })();
             let batch_safe = cs_stage.mesh_batch_safe() && gfx_bound.iter().all(Stage::mesh_batch_safe);
             let fast_indirect_safe = batch_safe && fast.as_ref().is_some_and(|f| f.gfx_stages.iter().all(Stage::mesh_batch_safe));
+            let indirect = crate::indirect::PipelineFlags::new(&gfx_bound);
             return Some(HostPipeline {
                 compute: false,
                 mesh: true,
@@ -1781,6 +1784,7 @@ impl HostPipeline {
                 bind_trace: None,
                 root: gfx_root,
                 stages: gfx_bound,
+                indirect,
                 name: format!("{shaders:?}").into(),
                 slots: 0,
                 inputs: Arc::from([]),
@@ -2094,6 +2098,7 @@ impl HostPipeline {
             });
             let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
             let root_unk = root.cast::<windows::core::IUnknown>().ok();
+            let indirect = crate::indirect::PipelineFlags::new(&bound);
             return Some(HostPipeline {
                 bind_trace: BindTrace::new(name),
                 compute: true,
@@ -2103,6 +2108,7 @@ impl HostPipeline {
                 pso_unk,
                 root_unk,
                 stages: bound,
+                indirect,
                 name: format!("{shaders:?}").into(),
                 slots: 0,
                 inputs: Arc::from([]),
@@ -2177,6 +2183,7 @@ impl HostPipeline {
             crate::host::name(&pso, || format!("{shaders:?}"));
             let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
             let root_unk = root.cast::<windows::core::IUnknown>().ok();
+            let indirect = crate::indirect::PipelineFlags::new(&bound);
             return Some(HostPipeline {
                 bind_trace: BindTrace::new(name),
                 compute: false,
@@ -2186,6 +2193,7 @@ impl HostPipeline {
                 pso_unk,
                 root_unk,
                 stages: bound,
+                indirect,
                 name: format!("{shaders:?}").into(),
                 slots: 0,
                 inputs: Arc::from([]),
@@ -2357,6 +2365,7 @@ impl HostPipeline {
         let (inputs, input_ranges) = input_layout(if zero_gs_rect { Vec::new() } else { g.elements() });
         let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
         let root_unk = root.cast::<windows::core::IUnknown>().ok();
+        let indirect = crate::indirect::PipelineFlags::new(&bound);
         Some(HostPipeline {
             bind_trace: BindTrace::new(blob),
             compute: false,
@@ -2366,6 +2375,7 @@ impl HostPipeline {
             pso_unk,
             root_unk,
             stages: bound,
+            indirect,
             name: format!("{shaders:?}").into(),
             slots: if zero_gs_rect { 0 } else { g.slots() },
             inputs,

@@ -103,6 +103,9 @@ const SYNC_RENDER_TARGET: u32 = 0x40;
 const SYNC_SPLIT: u32 = 0x8000_0000;
 pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 pub(crate) const SYNC_COPY: u32 = 0x200;
+const SYNC_RAYTRACING: u32 = 0x100;
+const SYNC_RESOLVE: u32 = 0x400;
+const SYNC_CLEAR_UAV: u32 = 0x8000;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
 // D3D12_BARRIER_ACCESS bits.
@@ -1303,25 +1306,177 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+/// Runtime only (`LARP_RT_SCOPED_BARRIERS=1`): replaces layer global copy waits
+/// with resource- or stage-scoped enhanced barriers where proven safe.
+pub(crate) fn scoped_barriers() -> bool {
+    if legacy::enabled() {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_RT_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+}
+
+fn copy_scope(
+    phase: Wait,
+    src: *mut core::ffi::c_void,
+    dst: Option<*mut core::ffi::c_void>,
+) -> Option<([Buffer; 2], usize)> {
+    if dst == Some(src) || !matches!(phase, Wait::CopyBefore | Wait::CopyAfter) {
+        return None;
+    }
+    let barrier = |resource, access| copy_buffer_barrier(phase, resource, access);
+    let read = barrier(src, ACCESS_COPY_SOURCE);
+    Some(match dst {
+        Some(dst) => ([read, barrier(dst, ACCESS_COPY_DEST)], 2),
+        None => ([read, read], 1),
+    })
+}
+
+fn copy_buffer_barrier(phase: Wait, resource: *mut core::ffi::c_void, access: u32) -> Buffer {
+    let mut b = Buffer {
+        sync: [SYNC_ALL, SYNC_COPY],
+        access: [ACCESS_COMMON, access],
+        resource,
+        offset: 0,
+        size: u64::MAX,
+    };
+    if phase == Wait::CopyAfter {
+        b.sync.reverse();
+        b.access.reverse();
+    }
+    b
+}
+
+fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+    if barriers.is_empty() {
+        return;
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: barriers.len() as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `Buffer` matches `D3D12_BUFFER_BARRIER`,
+    // `barriers` outlives the call, and each resource is held by the caller.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+fn record_copy_buffers(list: &HostList, _phase: Wait, barriers: &[Buffer]) {
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, {}): {} scoped buffer barriers", _phase.name(), barriers.len()));
+        recorded(list, _phase.site());
+        crate::passes::by(_phase.site());
+    }
+    list.note_gpu_barrier_work();
+    list.bump_indirect_epoch();
+    record_buffers(list, barriers);
+}
+
+/// A title texture read uses the title's own texture transitions. Only the
+/// layer's owned buffer needs a separate dependency, as for copy_owned.
+pub(crate) fn wait_for_copy_dest(list: &HostList, phase: Wait, dst: &ID3D12Resource) {
+    if scoped_barriers() && matches!(phase, Wait::CopyBefore | Wait::CopyAfter) {
+        record_copy_buffers(list, phase, &[copy_buffer_barrier(phase, dst.as_raw(), ACCESS_COPY_DEST)]);
+    } else {
+        wait(list, phase);
+    }
+}
+
+pub(crate) fn wait_for_copy(list: &HostList, phase: Wait, src: &ID3D12Resource, dst: Option<&ID3D12Resource>) {
+    if scoped_barriers()
+        && let Some((barriers, count)) = copy_scope(phase, src.as_raw(), dst.map(Interface::as_raw))
+    {
+        record_copy_buffers(list, phase, &barriers[..count]);
+    } else {
+        wait(list, phase);
+    }
+}
+
+// A COMMON or generic-read subresource can be followed by a narrow title
+// SyncBefore (even on another list). A synthetic texture SyncAfter ALL or
+// ALL_SHADING would violate sequential barrier ordering. Scope the global
+// dependency to the stages that can access these textures instead.
+fn copy_stages(layout: u32, compute: bool) -> Option<u32> {
+    match (layout, compute) {
+        (LAYOUT_COPY_SOURCE | LAYOUT_COPY_DEST, _) | (22 | 23, false) | (28 | 29, true) => Some(SYNC_COPY),
+        (LAYOUT_COMMON | LAYOUT_GENERIC_READ, _) | (18 | 19, false) | (24 | 25, true) => {
+            let shaders = if compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
+            let extra = match layout {
+                18 | 24 => SYNC_CLEAR_UAV,
+                LAYOUT_DIRECT_GENERIC_READ => SYNC_RESOLVE,
+                _ => 0,
+            };
+            Some(SYNC_COPY | shaders | SYNC_RAYTRACING | extra)
+        }
+        _ => None,
+    }
+}
+
+/// The block is a private readback allocation. The source layout is known
+/// only when layout_of_now resolved this particular flattened subresource.
+pub(crate) fn wait_for_block(list: &HostList, phase: Wait, layout: Option<u32>) {
+    record_wait(list, phase, block_wait(phase, layout, list.compute, scoped_barriers()));
+}
+
+fn block_wait(phase: Wait, layout: Option<u32>, compute: bool, scoped: bool) -> Global {
+    let stages = layout.filter(|&l| scoped && holds(l, ACCESS_COPY_SOURCE)).and_then(|l| copy_stages(l, compute));
+    let mut global = phase.global();
+    if let Some(stages) = stages {
+        match phase {
+            Wait::CopyBefore => global.sync[0] = stages,
+            Wait::CopyAfter => global.sync[1] = stages,
+            _ => {}
+        }
+    }
+    global
+}
+
+/// Only a skipped copy destination needs visibility beyond its bracket.
+/// Preserve the original global dependency for unknown or foreign layouts.
+pub(crate) fn upload_stages(layout: Option<u32>) -> u32 {
+    layout.filter(|&l| holds(l, ACCESS_COPY_DEST)).and_then(|l| copy_stages(l, false)).unwrap_or(SYNC_ALL)
+}
+
+pub(crate) fn upload_wait(list: &ID3D12GraphicsCommandList, stages: u32) {
+    if stages == SYNC_NONE {
+        return;
+    }
+    let barrier = upload_barrier(stages);
+    if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
+        record(&list7, &[barrier], &[]);
+    }
+}
+
+fn upload_barrier(stages: u32) -> Global {
+    let sync = if stages & SYNC_ALL != 0 { SYNC_ALL } else { stages };
+    Global { sync: [SYNC_COPY, sync], access: [ACCESS_COPY_DEST, ACCESS_COMMON] }
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
+    record_wait(list, wait, wait.global());
+}
+
+fn record_wait(list: &HostList, _wait: Wait, global: Global) {
     #[cfg(feature = "diagnostics")]
     {
-        let line = || format!("wait (ours, {}): global {}", wait.name(), wait.global().text());
-        if wait == Wait::Dump {
+        let line = || format!("wait (ours, {}): global {}", _wait.name(), global.text());
+        if _wait == Wait::Dump {
             // (Not the dump's draw's number for what follows.)
             crate::capture::keep_last_op(|| list.note_op(line));
         } else {
             list.note_op(line);
         }
-        recorded(list, wait.site());
+        recorded(list, _wait.site());
     }
     #[cfg(feature = "diagnostics")]
-    crate::passes::by(wait.site());
+    crate::passes::by(_wait.site());
     list.note_gpu_barrier_work();
     list.bump_indirect_epoch();
-    record(&list.list7, &[wait.global()], &[]);
+    let global = if list.compute { sanitize_compute_global(&global) } else { global };
+    record(&list.list7, &[global], &[]);
 }
 
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
@@ -2557,5 +2712,70 @@ mod copy_source_layout_tests {
         assert_eq!(r.any_access, 1);
     }
 
+    #[test]
+    fn destination_only_copy_scope_never_reads_the_owned_buffer() {
+        let dst = std::ptr::without_provenance_mut(42);
+        let before = copy_buffer_barrier(Wait::CopyBefore, dst, ACCESS_COPY_DEST);
+        let after = copy_buffer_barrier(Wait::CopyAfter, dst, ACCESS_COPY_DEST);
+        assert_eq!((before.resource, after.resource), (dst, dst));
+        assert_eq!((before.offset, before.size), (0, u64::MAX));
+        assert_eq!(before.sync, [SYNC_ALL, SYNC_COPY]);
+        assert_eq!(before.access, [ACCESS_COMMON, ACCESS_COPY_DEST]);
+        assert_eq!(after.sync, [SYNC_COPY, SYNC_ALL]);
+        assert_eq!(after.access, [ACCESS_COPY_DEST, ACCESS_COMMON]);
+    }
 
+    #[test]
+    fn scoped_copy_waits_cover_both_buffers_and_leave_self_copies_global() {
+        let src = std::ptr::without_provenance_mut(1);
+        let dst = std::ptr::without_provenance_mut(2);
+        assert!(copy_scope(Wait::CopyBefore, src, Some(src)).is_none());
+        assert!(copy_scope(Wait::CopyBetween, src, Some(dst)).is_none());
+        let (both, count) = copy_scope(Wait::CopyBefore, src, Some(dst)).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(both[0].access, [ACCESS_COMMON, ACCESS_COPY_SOURCE]);
+        assert_eq!(both[1].access, [ACCESS_COMMON, ACCESS_COPY_DEST]);
+        let (one, count) = copy_scope(Wait::CopyAfter, src, None).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(one[0].sync, [SYNC_COPY, SYNC_ALL]);
+        assert_eq!(one[0].access, [ACCESS_COPY_SOURCE, ACCESS_COMMON]);
+    }
+
+    #[test]
+    fn texture_copy_stages_respect_queue_layout_and_unknown_fallback() {
+        assert_eq!(copy_stages(LAYOUT_COPY_SOURCE, false), Some(SYNC_COPY));
+        assert_eq!(copy_stages(22, true), None);
+        assert_eq!(copy_stages(28, false), None);
+        assert_eq!(copy_stages(24, true), Some(SYNC_COMPUTE_SHADING | SYNC_RAYTRACING | SYNC_CLEAR_UAV | SYNC_COPY));
+        assert_eq!(copy_stages(LAYOUT_GENERIC_READ, true), Some(SYNC_COMPUTE_SHADING | SYNC_RAYTRACING | SYNC_COPY));
+        assert_eq!(upload_stages(Some(LAYOUT_COMMON)), SYNC_DRAW | SYNC_ALL_SHADING | SYNC_RAYTRACING | SYNC_COPY);
+        assert_eq!(upload_stages(Some(18)), SYNC_DRAW | SYNC_ALL_SHADING | SYNC_RAYTRACING | SYNC_COPY | SYNC_CLEAR_UAV);
+        assert_eq!(upload_stages(Some(23)), SYNC_COPY);
+        for layout in [None, Some(24), Some(29), Some(LAYOUT_GENERIC_READ), Some(LAYOUT_UNDEFINED)] {
+            assert_eq!(upload_stages(layout), SYNC_ALL);
+        }
+    }
+
+    #[test]
+    fn block_and_upload_waits_scope_only_proven_layouts() {
+        let stages = SYNC_COPY | SYNC_DRAW | SYNC_ALL_SHADING | SYNC_RAYTRACING | SYNC_RESOLVE;
+        let layout = Some(LAYOUT_DIRECT_GENERIC_READ);
+        assert_eq!(block_wait(Wait::CopyBefore, layout, false, true).sync, [stages, SYNC_COPY]);
+        assert_eq!(block_wait(Wait::CopyAfter, layout, false, true).sync, [SYNC_COPY, stages]);
+        for phase in [Wait::CopyBefore, Wait::CopyAfter] {
+            for (l, compute, on) in [
+                (layout, true, true),
+                (None, false, true),
+                (layout, false, false),
+                (Some(LAYOUT_COPY_DEST), false, true),
+            ] {
+                let fallback = block_wait(phase, l, compute, on);
+                assert_eq!(fallback.sync, phase.global().sync);
+                assert_eq!(fallback.access, phase.global().access);
+            }
+        }
+        let skipped = upload_stages(Some(18));
+        assert_eq!(upload_barrier(skipped).sync, [SYNC_COPY, skipped]);
+        assert_eq!(upload_barrier(skipped | upload_stages(None)).sync, [SYNC_COPY, SYNC_ALL]);
+    }
 }

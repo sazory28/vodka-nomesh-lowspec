@@ -573,21 +573,29 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     calls::covering(&ahead.ranges, ranges);
 }
 
-fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
-    let mut pieces: Vec<(usize, usize)> = ranges
-        .iter()
-        .filter(|r| r.0 < r.1)
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
-        .collect();
-    // Known views would fail the asking of every run they are in: left to
-    // `writes`, which guards them.
-    {
-        let before = pieces.len();
-        pieces.retain(|p| !known_view(p.0 * PAGE));
-        for _ in pieces.len()..before {
+// Physical views fall back to guarded reads. Filter them before allocating
+// page intervals, retaining duplicates for the batch and retry logic (#3461).
+fn watchable_pages(
+    ranges: &[(usize, usize)],
+    mut is_view: impl FnMut(usize) -> bool,
+) -> Vec<(usize, usize)> {
+    let mut pieces = Vec::new();
+    for &(start, end) in ranges {
+        if start >= end {
+            continue;
+        }
+        let first = start / PAGE;
+        if is_view(first * PAGE) {
             crate::vmcalls::spared();
+        } else {
+            pieces.push((first, end.div_ceil(PAGE)));
         }
     }
+    pieces
+}
+
+fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
+    let mut pieces = watchable_pages(ranges, known_view);
     if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
         return Vec::new();
     }
@@ -960,17 +968,7 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
 /// [`writes_into`] that also records per-2 MiB chunk marks into `marks`
 /// under the same journal shard lock (`LARP_COLD_SKIP`,
 /// `crate::shadow::cold_skip`).
-pub(crate) fn writes_marked(
-    start: usize,
-    end: usize,
-    guarded: bool,
-    marks: Option<&mut Vec<(usize, u64)>>,
-) -> Option<(u64, Vec<(usize, u64)>)> {
-    let mut out = Vec::new();
-    writes_marked_into(start, end, guarded, marks, &mut out).map(|now| (now, out))
-}
-
-fn writes_marked_into(
+pub(crate) fn writes_marked_into(
     start: usize,
     end: usize,
     guarded: bool,
@@ -1004,9 +1002,7 @@ fn writes_marked_into(
     // A known view: the kernel asking would fail.
     if guarded && known_view(first * PAGE) {
         crate::vmcalls::spared();
-        let (now, fresh) = writes_guarded_marked(start, end, marks)?;
-        out.extend(fresh);
-        return Some(now);
+        return writes_guarded_marked_into(start, end, marks, out);
     }
     let ww = lock_write_watch(first * PAGE, last * PAGE);
     if AHEAD_ACTIVE.load(Ordering::Acquire) && first < last {
@@ -1024,9 +1020,7 @@ fn writes_marked_into(
         if !guarded {
             return None;
         }
-        let (now, fresh) = writes_guarded_marked(start, end, marks)?;
-        out.extend(fresh);
-        return Some(now);
+        return writes_guarded_marked_into(start, end, marks, out);
     };
     #[cfg(feature = "diagnostics")]
     calls::covered(first, last, start, end);
@@ -1105,19 +1099,23 @@ pub(crate) fn clean_guarded_or_journal(
 
 /// [`writes`] for memory already known to be guarded `MEM_MAPPED` view
 /// memory: skips the `GetWriteWatch` syscall (which always fails on views).
-pub(crate) fn writes_guarded_marked(
+/// Fills the caller's `out` (cleared first), as [`writes_into`] does.
+pub(crate) fn writes_guarded_marked_into(
     start: usize,
     end: usize,
     marks: Option<&mut Vec<(usize, u64)>>,
-) -> Option<(u64, Vec<(usize, u64)>)> {
+    out: &mut Vec<(usize, u64)>,
+) -> Option<u64> {
+    out.clear();
     if start >= end {
-        return Some((ASKED.load(Ordering::Acquire), Vec::new()));
+        return Some(ASKED.load(Ordering::Acquire));
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let (bfirst, blast) = (first * PAGE / BLOCK, (last * PAGE).div_ceil(BLOCK));
     if light_refresh() && PUBLISHED.all(bfirst, blast) {
         let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
-        return Some((now, journal_read_range_marked(first, last, marks)));
+        journal_read_range_into(first, last, marks, out);
+        return Some(now);
     }
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -1130,23 +1128,32 @@ pub(crate) fn writes_guarded_marked(
         add(C::Watches, 1);
         add(C::WatchUs, guard_us);
     }
-    let (now, out) = if guarded.is_empty() {
+    let now = if guarded.is_empty() {
         drop(pending_note);
         wait_pending_journal_notes(first, last);
-        let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
-        let out = journal_read_range_marked(first, last, marks);
-        (now, out)
+        ASKED.fetch_add(1, Ordering::AcqRel) + 1
     } else {
         let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
         let whole: Vec<(usize, u16)> = guarded.into_iter().map(|p| (p, u16::MAX)).collect();
         let _ = journal_record_and_read_marked(&whole, now, 0, 0, false, None);
         drop(pending_note);
         wait_pending_journal_notes(first, last);
-        let out = journal_read_range_marked(first, last, marks);
-        (now, out)
+        now
     };
+    journal_read_range_into(first, last, marks, out);
     publish_clean(bfirst, blast);
-    Some((now, out))
+    Some(now)
+}
+
+/// [`writes_guarded_marked_into`] a list of its own.
+#[cfg(test)]
+fn writes_guarded_marked(
+    start: usize,
+    end: usize,
+    marks: Option<&mut Vec<(usize, u64)>>,
+) -> Option<(u64, Vec<(usize, u64)>)> {
+    let mut out = Vec::new();
+    writes_guarded_marked_into(start, end, marks, &mut out).map(|now| (now, out))
 }
 
 /// Guarded blocks of view memory.
@@ -4038,5 +4045,20 @@ mod watch_tests {
             AHEAD_ACTIVE.store(prev.3, Ordering::Release);
         }
         journal_clear_range(first, last);
+    }
+
+    #[test]
+    fn watchable_pages_filters_before_allocating_and_preserves_retries() {
+        let views = [(1, PAGE + 1); 256];
+        assert_eq!(watchable_pages(&views, |_| true).capacity(), 0);
+        let ranges = [(0, 0), (3, 1), (1, PAGE), (PAGE + 1, 2 * PAGE + 1), (2, PAGE)];
+        let mut queries = Vec::new();
+        let pages = watchable_pages(&ranges, |at| {
+            queries.push(at);
+            at == PAGE
+        });
+        assert_eq!(queries, [0, PAGE, 0]);
+        assert_eq!(pages, [(0, 1), (0, 1)]);
+        assert_eq!(watchable_pages(&ranges, |_| false), [(0, 1), (1, 3), (0, 1)]);
     }
 }

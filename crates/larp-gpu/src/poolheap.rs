@@ -869,7 +869,7 @@ fn try_layout(
         }
         total
     };
-    let mut isolate_tiled: Vec<usize> = Vec::new();
+    let mut tiled_conflicts = Vec::new();
     for i in 0..ones.len() {
         for j in (i + 1)..ones.len() {
             if !shares[i][j] {
@@ -883,22 +883,23 @@ fn try_layout(
                 is_shoreline_float_pair(&a.desc, &b.desc) && incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common_bytes(a, b))
             };
             if incompatible {
+                if tiled {
+                    tiled_conflicts.push((i, j));
+                } else {
                     shares[i][j] = false;
                     shares[j][i] = false;
-                    if tiled {
-                        // Detach the smaller member from shared guest page indices so
-                        // `tile_layout` allocates tiles using `shares` and never maps
-                        // it onto any tile occupied by its incompatible partner.
-                        let smaller = if ones[i].size <= ones[j].size { i } else { j };
-                        if !isolate_tiled.contains(&smaller) {
-                            isolate_tiled.push(smaller);
-                        }
-                    }
                 }
+            }
         }
     }
-    for i in isolate_tiled {
-        pages_of[i].clear();
+    let isolated = if tiled && !tiled_conflicts.is_empty() {
+        let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
+        isolate_tiled_conflicts(&sizes, &mut tiled_conflicts, &mut pages_of, &mut shares)
+    } else {
+        0
+    };
+    if isolated != 0 {
+        tracing::info!(isolated, "alias pool: separated partially overlapping HDR textures in the tiled heap");
     }
     let common: Vec<Vec<u64>> = if limit_overlap {
         let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
@@ -1499,6 +1500,37 @@ fn incompatible_tiled_2d_pair(
     is_hdr_float_rw(a) && is_hdr_float_rw(b) && (bytes_a != bytes_b || common() < bytes_a)
 }
 
+/// Resolves incompatible tiled HDR pairs by detaching the smaller partner
+/// from shared guest pages. Processing conflicts in descending order of the
+/// smaller member's size and skipping already-detached members avoids
+/// cascading detachments onto compatible smaller textures, while clearing
+/// the detached member's row/column in `shares` keeps `shares` consistent
+/// with `pages_of` (#4803).
+fn isolate_tiled_conflicts(
+    sizes: &[u64],
+    conflicts: &mut [(usize, usize)],
+    pages_of: &mut [Vec<[usize; 2]>],
+    shares: &mut [Vec<bool>],
+) -> usize {
+    conflicts.sort_by_key(|&(i, j)| (std::cmp::Reverse(sizes[i].min(sizes[j])), i, j));
+    let mut isolated = 0usize;
+    for &(i, j) in conflicts.iter() {
+        if pages_of[i].is_empty() || pages_of[j].is_empty() {
+            shares[i][j] = false;
+            shares[j][i] = false;
+            continue;
+        }
+        let smaller = if sizes[i] <= sizes[j] { i } else { j };
+        pages_of[smaller].clear();
+        for k in 0..shares.len() {
+            shares[smaller][k] = false;
+            shares[k][smaller] = false;
+        }
+        isolated += 1;
+    }
+    isolated
+}
+
 /// Maximum host byte overlap allowed between two alias-pool members that share `common`
 /// console bytes, scaled to the smaller of each member's host size fraction.
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
@@ -1651,7 +1683,7 @@ mod overlap_tests {
 
 
 
-    use super::{allowed_overlap, incompatible_float_alias, incompatible_tiled_2d_pair, tile_layout, PAGE};
+    use super::{allowed_overlap, incompatible_float_alias, incompatible_tiled_2d_pair, isolate_tiled_conflicts, tile_layout, PAGE};
 
     #[test]
     fn diagnostic_candidate_finds_aligned_partial_overlap_without_exceeding_the_limit() {
@@ -1809,6 +1841,34 @@ mod overlap_tests {
         assert_eq!(b.len(), 2);
         assert!(b.iter().all(|t| !a.contains(t)), "incompatible pair must not share tiles: {a:?} vs {b:?}");
         assert_eq!(top, 6);
+    }
+
+    #[test]
+    fn isolate_tiled_conflicts_prevents_cascading_detachments_and_clears_shares() {
+        let sizes = [8 << 20, 4 << 20, 16 << 20, 4 << 20];
+        let mut conflicts = [(0, 1), (0, 2)];
+        let mut pages_of = vec![
+            vec![[0, 0], [0, 1]],
+            vec![[0, 0]],
+            vec![[0, 0], [0, 1], [0, 2], [0, 3]],
+            vec![[0, 0]],
+        ];
+        let mut shares = vec![vec![false; 4]; 4];
+        for i in 0..4 {
+            for j in 0..4 {
+                shares[i][j] = i != j;
+            }
+        }
+        let isolated = isolate_tiled_conflicts(&sizes, &mut conflicts, &mut pages_of, &mut shares);
+        assert_eq!(isolated, 1);
+        assert!(pages_of[0].is_empty(), "intermediate texture B should be detached");
+        assert!(!pages_of[1].is_empty(), "smaller texture C must not be detached by B");
+        assert!(!pages_of[2].is_empty(), "largest texture A remains shared");
+        assert!(!pages_of[3].is_empty(), "compatible texture D remains shared");
+        for k in 0..4 {
+            assert!(!shares[0][k] && !shares[k][0], "detached B row/col must be cleared");
+        }
+        assert!(shares[1][3] && shares[3][1], "compatible C/D pair stays shared");
     }
 
     #[test]

@@ -196,11 +196,21 @@ fn refresh_look(l: &mut Look) {
     }
 }
 
+/// A zero budget gives no pressure signal. Keep the raw sample for accounting.
+pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
+    card.filter(|f| f.budget != 0)
+}
+
+/// The system's local-memory budget as limited by the launch setting.
+pub(crate) fn effective_budget(system: u64) -> u64 {
+    let asked = ASKED.load(Relaxed);
+    if asked == 0 { system } else { system.min(asked) }
+}
+
 /// Sample after a large allocation without resetting this frame's placement accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
-    let asked = ASKED.load(Relaxed);
     crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: effective_budget(system),
         system,
         used,
     })
@@ -293,13 +303,14 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 /// own jobs; its own priorities and prefetch by motion stay its own.
 ///
 /// Stepped once a frame: up one level after [`RAISE_FRAMES`] frames in a row
-/// with refusals the elastic budget cannot absorb or the card's use past its target;
-/// down one after a calm of [`LOWER_FRAMES`] frames (no refusals, the pool
-/// under nine tenths of its budget, the card under its target), the calm
-/// asked for doubling each time a lowering is undone soon after
-/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
-/// stays at level 0: nothing changes there.
-/// (LarpCity PR #5691.)
+/// with refusals the elastic budget cannot absorb or below the card's
+/// pressure floor. Down one after a calm of [`LOWER_FRAMES`] frames without
+/// uncovered refusals above the card's floor. A pool at least 90% full needs
+/// a valid card sample at or below target to recover. The calm doubles when
+/// a lowering is undone soon after ([`BOUNCE_FRAMES`]), up to
+/// [`MOST_BOUNCES`] doublings, and halves again for each [`BOUNCE_FRAMES`] a
+/// lowering holds. A card with room stays at level 0: nothing changes there.
+/// (LarpCity PR #5691; bounce decay & full-pool recovery from VODKA #3040.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pressure {
     pub(crate) level: u32,
@@ -308,7 +319,8 @@ pub(crate) struct Pressure {
     calm: u32,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
-    /// Frames since the last lowering (saturating).
+    /// Frames since the last lowering (saturating); `u32::MAX` once it was
+    /// undone, or before the first.
     since_lower: u32,
 }
 
@@ -320,8 +332,8 @@ pub(crate) struct Sample {
     pub(crate) refused: u64,
     /// The pool's use in thousandths of its budget.
     pub(crate) pool_milli: u64,
-    /// The minimum pressure level requested by the card budget.
-    pub(crate) card_limit: u32,
+    /// None without a usable budget. Only Some(0) confirms room to recover.
+    pub(crate) card_floor: Option<u32>,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
@@ -364,7 +376,9 @@ fn card_pressure_limit(f: Figures, pct: u64) -> u32 {
     } else if f.used >= f.budget {
         MOST_PRESSURE
     } else if f.used >= stream_target(f, pct) {
-        3
+        // Thin only far/mid bands above stream_target while still under budget
+        // so nearby cars and peds (band 3) stay sharp when driving fast.
+        CARD_OVER_MOST
     } else {
         0
     }
@@ -432,7 +446,7 @@ fn paging_stall(card: Option<Figures>) -> bool {
 }
 
 const RAISE_FRAMES: u32 = 8;
-const LOWER_FRAMES: u32 = 450;
+const LOWER_FRAMES: u32 = 150;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
 
@@ -449,15 +463,23 @@ impl Pressure {
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
-        let card_pressed = self.level < s.card_limit;
-        let pressed = s.refused > 0 || card_pressed;
-        if pressed {
+        // The lowering held: ask for less calm again, at any level. A small
+        // card rarely reaches level 0 (#3040).
+        if self.since_lower != u32::MAX && self.since_lower.is_multiple_of(BOUNCE_FRAMES) {
+            self.bounces = self.bounces.saturating_sub(1);
+        }
+        // Use the same floor for raising and recovery. A return to the
+        // margin allows levels 4 and 3 to unwind while still holding 2.
+        let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor.unwrap_or(0) };
+        if self.level < floor {
             self.calm = 0;
-            self.hot = self.hot.saturating_add(1).min(RAISE_FRAMES);
-            if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
+            self.hot += 1;
+            if self.hot >= RAISE_FRAMES {
                 self.hot = 0;
-                if self.since_lower <= BOUNCE_FRAMES {
+                if self.since_lower < BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
+                    // One lowering is undone once, and earns no decay.
+                    self.since_lower = u32::MAX;
                 }
                 self.level += 1;
                 return Some(self.level);
@@ -465,8 +487,7 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || (s.card_limit > 0 && self.level <= s.card_limit) {
-            // Full but taking what it asks: hold.
+        if self.level == floor || (s.pool_milli >= 900 && s.card_floor != Some(0)) {
             self.calm = 0;
             return None;
         }
@@ -475,9 +496,6 @@ impl Pressure {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;
-            if self.level == 0 {
-                self.bounces = self.bounces.saturating_sub(1);
-            }
             return Some(self.level);
         }
         None
@@ -565,8 +583,9 @@ pub(crate) fn pressure_tick(frame: u64) {
     let margin_pct = stream_margin_pct();
     let paging = paging_stall(card);
     let stalled = paging && margin_pct != 0 && larp_shader::emit::mesh_emulation();
-    let card_limit = card.map_or(0, |f| card_pressure_limit(f, margin_pct))
-        .max(if stalled { CARD_OVER_MOST } else { 0 });
+    let card_floor = card.map(|f| {
+        card_pressure_limit(f, margin_pct).max(if stalled { CARD_OVER_MOST } else { 0 })
+    });
     let next_budget = card.and_then(|f| {
         let room = if stalled || !credit_texture_heap_room(f, margin_pct, larp_shader::emit::mesh_emulation()) {
             0
@@ -578,7 +597,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     });
     let shortage = shortage(refused, delta.space, budget, next_budget);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
-    if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_limit }) {
+    if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -587,7 +606,7 @@ pub(crate) fn pressure_tick(frame: u64) {
             refused,
             shortage,
             card_over = card.is_some_and(|f| f.used > f.target()),
-            card_limit,
+            card_limit = card_floor.unwrap_or(0),
             margin_pct,
             stream_target_mb = card.map_or(0, |f| stream_target(f, margin_pct) >> 20),
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE}"
@@ -825,13 +844,10 @@ pub(crate) fn share_pool() -> bool {
             Ok("0") => Some(false),
             _ => None,
         });
-    // By the first figures there are, and then for the run: the budget
+    // By the first usable figures, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
-    })
+    ASKED.unwrap_or_else(|| cached_tight_budget(&BY_BUDGET, figures))
 }
 
 /// Whether the card's budget is under [`SHARE_UNDER`] (e.g. 8 GB GPUs),
@@ -839,9 +855,13 @@ pub(crate) fn share_pool() -> bool {
 /// pool blocks to curb heap slack and WDDM paging near the VRAM budget.
 pub(crate) fn tight_budget() -> bool {
     static TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    match TIGHT.get() {
+    cached_tight_budget(&TIGHT, figures)
+}
+
+fn cached_tight_budget(cache: &std::sync::OnceLock<bool>, sample: impl FnOnce() -> Option<Figures>) -> bool {
+    match cache.get() {
         Some(&tight) => tight,
-        None => figures().is_some_and(|f| *TIGHT.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => pressure_figures(sample()).is_some_and(|f| *cache.get_or_init(|| f.budget < SHARE_UNDER)),
     }
 }
 
@@ -1032,8 +1052,8 @@ mod tests {
     }
 
     // LarpCity PR #5691: the streaming pressure.
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_limit: 0 };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_limit: 0 };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_floor: Some(0) };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_floor: Some(0) };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -1060,7 +1080,7 @@ mod tests {
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_limit: 0 }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_floor: Some(0) }, 10_000).is_empty());
         assert_eq!(p.level, 0);
     }
 
@@ -1107,7 +1127,7 @@ mod tests {
         assert_eq!(mixed, 2);
         assert_eq!(run(&mut p, Sample { refused: mixed, ..PRESSED }, RAISE_FRAMES), [1]);
         let covered = shortage(102, 0, 4 * GIB, Some(4 * GIB + (32 << 20)));
-        let over = Sample { refused: covered, card_limit: CARD_OVER_MOST, ..PRESSED };
+        let over = Sample { refused: covered, card_floor: Some(CARD_OVER_MOST), ..PRESSED };
         assert_eq!(run(&mut p, over, RAISE_FRAMES * MOST_PRESSURE), (2..=CARD_OVER_MOST).collect::<Vec<_>>());
     }
 
@@ -1117,13 +1137,13 @@ mod tests {
         assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
-        // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_limit: 0 }, 10_000).is_empty());
+        // A full pool without confirmed card room holds the level.
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_floor: None }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_limit: CARD_OVER_MOST }, RAISE_FRAMES), [1]);
+        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_floor: Some(CARD_OVER_MOST) }, RAISE_FRAMES), [1]);
     }
 
     #[test]
@@ -1139,13 +1159,13 @@ mod tests {
 
     #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_limit: CARD_OVER_MOST };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_floor: Some(CARD_OVER_MOST) };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_limit: CARD_OVER_MOST };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_floor: Some(CARD_OVER_MOST) };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
@@ -1160,8 +1180,8 @@ mod tests {
             let target = stream_target(f(0), 5);
             assert!(target <= f(0).target());
             assert_eq!(card_pressure_limit(f(target - 1), 5), 0);
-            assert_eq!(card_pressure_limit(f(target), 5), 3);
-            assert_eq!(card_pressure_limit(f(budget * mb - 1), 5), 3);
+            assert_eq!(card_pressure_limit(f(target), 5), CARD_OVER_MOST);
+            assert_eq!(card_pressure_limit(f(budget * mb - 1), 5), CARD_OVER_MOST);
             assert_eq!(card_pressure_limit(f(budget * mb), 5), MOST_PRESSURE);
             assert_eq!(card_pressure_limit(f(budget * mb), 0), CARD_OVER_MOST);
             assert_eq!(stream_target(f(0), 0), f(0).target());
@@ -1172,8 +1192,8 @@ mod tests {
     #[test]
     fn early_pressure_ramps_holds_and_recovers_without_refusals() {
         let mut p = Pressure::default();
-        let near = Sample { card_limit: 3, ..CALM };
-        let full = Sample { card_limit: MOST_PRESSURE, ..CALM };
+        let near = Sample { card_floor: Some(3), ..CALM };
+        let full = Sample { card_floor: Some(MOST_PRESSURE), ..CALM };
         assert_eq!(run(&mut p, near, RAISE_FRAMES * 3), [1, 2, 3]);
         assert!(run(&mut p, near, LOWER_FRAMES * 3).is_empty());
         assert_eq!(run(&mut p, full, RAISE_FRAMES), [4]);
@@ -1253,9 +1273,76 @@ mod tests {
         assert!(p.bounces <= MOST_BOUNCES);
     }
 
+    /// At the most pressure with the longest calm asked for: every lowering
+    /// so far was undone at once.
+    fn bounced() -> Pressure {
+        let mut p = Pressure::default();
+        run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        for _ in 0..MOST_BOUNCES {
+            while p.step(CALM).is_none() {}
+            run(&mut p, PRESSED, RAISE_FRAMES);
+        }
+        assert_eq!((p.level, p.bounces), (MOST_PRESSURE, MOST_BOUNCES));
+        p
+    }
 
+    /// A full pool with nothing refused; `card_floor` says what the card reports.
+    const FULL: Sample = Sample { refused: 0, pool_milli: 950, card_floor: Some(0) };
 
+    #[test]
+    fn a_full_pool_with_confirmed_room_recovers_faster_as_lowerings_hold() {
+        let mut p = bounced();
+        // The first lowering waits out the longest calm, each later one less.
+        for (level, calm) in [(3, 1200), (2, 600), (1, 300), (0, 150)] {
+            assert!(run(&mut p, FULL, calm - 1).is_empty());
+            assert_eq!(p.step(FULL), Some(level));
+        }
+        assert_eq!(p.bounces, 0);
+    }
 
+    #[test]
+    fn a_full_pool_without_telemetry_holds_the_level() {
+        let unknown = Sample { card_floor: None, ..FULL };
+        let mut p = bounced();
+        assert!(run(&mut p, unknown, 10_000).is_empty());
+        // No lowering has held, so nothing decays either.
+        assert_eq!((p.level, p.bounces), (MOST_PRESSURE, MOST_BOUNCES));
+        // Part of the way down, losing the telemetry holds it there.
+        assert_eq!(run(&mut p, FULL, LOWER_FRAMES << MOST_BOUNCES), [3]);
+        assert!(run(&mut p, unknown, 10_000).is_empty());
+        assert_eq!(p.level, 3);
+        // Calm counts from when room is confirmed again.
+        assert!(run(&mut p, FULL, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(FULL), Some(2));
+    }
+
+    #[test]
+    fn fresh_refusals_stop_a_full_pools_recovery() {
+        let refusing = Sample { refused: 1, ..FULL };
+        // Soon after a lowering they undo it: back up, the longest calm again.
+        let mut p = bounced();
+        assert_eq!(run(&mut p, FULL, LOWER_FRAMES << MOST_BOUNCES), [3]);
+        assert_eq!(run(&mut p, refusing, RAISE_FRAMES), [4]);
+        assert_eq!(p.bounces, MOST_BOUNCES);
+        assert!(run(&mut p, FULL, (LOWER_FRAMES << MOST_BOUNCES) - 1).is_empty());
+        assert_eq!(p.step(FULL), Some(3));
+        // Once it has held they still raise, but it is no bounce.
+        assert!(run(&mut p, FULL, BOUNCE_FRAMES).is_empty());
+        assert_eq!(p.bounces, MOST_BOUNCES - 1);
+        assert_eq!(run(&mut p, refusing, RAISE_FRAMES), [4]);
+        assert_eq!(p.bounces, MOST_BOUNCES - 1);
+    }
+
+    #[test]
+    fn one_undone_lowering_is_one_bounce_however_far_it_is_raised() {
+        let mut p = Pressure::default();
+        run(&mut p, PRESSED, RAISE_FRAMES);
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [0]);
+        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        assert_eq!(p.bounces, 1);
+        assert!(run(&mut p, PRESSED, 10_000).is_empty());
+        assert_eq!(p.bounces, 1);
+    }
 }
 
 fn small_streaming_card(physical: u64) -> bool {

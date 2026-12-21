@@ -92,6 +92,29 @@ pub(crate) fn async_compute() -> bool {
 
 static ASYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+static LAST_COMPUTE_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn recent_compute(frame: u64, last: u64) -> bool {
+    last != u64::MAX && frame.checked_sub(last).is_some_and(|age| age <= 4)
+}
+
+pub(crate) fn split_async_prelude() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    async_compute() && *ENABLED.get_or_init(|| {
+        !matches!(std::env::var("LARP_ASYNC_PRELUDE_SPLIT").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no")
+    }) && recent_compute(crate::frame::current(), LAST_COMPUTE_FRAME.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[test]
+fn recent_compute_window() {
+    assert!(!recent_compute(0, u64::MAX));
+    assert!(recent_compute(0, 0));
+    assert!(recent_compute(10, 6));
+    assert!(!recent_compute(10, 5));
+    assert!(!recent_compute(10, 11));
+}
+
 pub(crate) fn prefer_direct_compute() {
     if !crate::barriers::legacy::enabled() && !one() {
         ASYNC.get_or_init(|| select_async(false));
@@ -266,8 +289,9 @@ fn count(queue: usize, at: usize) {
 pub(crate) fn submitted(queue: usize) {
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = queue;
+    if queue == COMPUTE {
+        LAST_COMPUTE_FRAME.store(crate::frame::current(), std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// A submission's lists went to host queue `queue`; `beside`: the other

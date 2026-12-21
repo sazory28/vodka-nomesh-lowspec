@@ -613,6 +613,12 @@ struct Bindings {
     /// LT/RT holds and their top-row decrease/increase keys. Zero means unavailable.
     light_triggers: [u8; 2],
     trigger_trim: [[u8; 2]; 2],
+    /// Held on foot to push the left stick only part way, so the character
+    /// strolls instead of walking briskly (`Walk`; default none). Zero means unbound.
+    walk: u8,
+    /// How far the left stick goes while `walk` is held (`WalkScale`, 0.1..=1.0 or
+    /// 10%..=100%, default 0.3).
+    walk_scale: f32,
 }
 
 /// Resolve collisions once per bindings revision. Keep the original lists for
@@ -906,18 +912,43 @@ fn parse(file: &str) -> Result<Bindings, String> {
 }
 
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
-    let (b, has_actions) = decode_bindings(file)?;
+    let (mut b, has_actions) = decode_bindings(file)?;
     if live && !b.enabled {
         return Err("disabling keyboard input requires a restart".to_owned());
     }
     if has_actions || !b.enabled {
+        resolve_walk(&mut b);
         return Ok(b);
     }
     if live {
         return Err("no action assignments yet".to_owned());
     }
     tracing::warn!("bindings.ini has no actions, using default keys for this session");
-    decode_bindings(&with_default_keys(file)).map(|(bindings, _)| bindings)
+    decode_bindings(&with_default_keys(file)).map(|(mut bindings, _)| {
+        resolve_walk(&mut bindings);
+        bindings
+    })
+}
+
+/// `Walk` and `RightStickMouse` can share a modifier (the stock stick
+/// modifier is the generic Alt). When Walk is one side of it, the stick
+/// modifier keeps the other side. When nothing is left to split, Walk is off.
+fn resolve_walk(b: &mut Bindings) {
+    if b.walk == 0 || b.right_stick_mouse == 0 {
+        return;
+    }
+    let walk = key_sides(b.walk);
+    let stick = key_sides(b.right_stick_mouse);
+    if !walk.iter().any(|vk| stick.contains(vk)) {
+        return;
+    }
+    if walk[0] == walk[1] && stick[0] != stick[1] {
+        b.right_stick_mouse = if walk[0] == stick[0] { stick[1] } else { stick[0] };
+        tracing::warn!("bindings.ini: RightStickMouse keeps the other side of its key so Walk can use this one");
+    } else {
+        tracing::warn!("bindings.ini: Walk shares its key with RightStickMouse and stays off");
+        b.walk = 0;
+    }
 }
 
 // Only seed a file that declares no actions at all. A partial mapping or an
@@ -963,6 +994,8 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool), String> {
         right_stick_mouse: 0x12,
         light_triggers: [0; 2],
         trigger_trim: [[0; 2]; 2],
+        walk: 0,
+        walk_scale: 0.3,
     };
     let mut focus_explicit = false;
     let mut horn_explicit = false;
@@ -1030,6 +1063,24 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool), String> {
             b.native_actions.wheel_weapon_switch = flag(input).ok_or_else(err)?;
             continue;
         }
+        if out.eq_ignore_ascii_case("WalkScale") || out.eq_ignore_ascii_case("walk_scale") {
+            let text = input.trim();
+            let (number, percent) = match text.strip_suffix('%') {
+                Some(number) => (number.trim_end(), true),
+                None => (text, false),
+            };
+            match number.parse::<f32>().ok().filter(|s| s.is_finite()) {
+                Some(value) => {
+                    let value = if percent { value / 100.0 } else { value };
+                    if !(0.1..=1.0).contains(&value) {
+                        tracing::warn!(line = i + 1, "bindings.ini: WalkScale is kept between 0.1 and 1.0 (10% and 100%)");
+                    }
+                    b.walk_scale = value.clamp(0.1, 1.0);
+                }
+                None => tracing::warn!(line = i + 1, "bindings.ini: ignoring an unreadable WalkScale"),
+            }
+            continue;
+        }
         let mut single = || {
             has_actions = true;
             let value = primary_key(input).ok_or_else(err)?;
@@ -1038,6 +1089,13 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool), String> {
             }
             Ok::<u8, String>(value)
         };
+        if out.eq_ignore_ascii_case("Walk") {
+            match primary_key(input) {
+                Some(vk) => b.walk = vk,
+                None => tracing::warn!(line = i + 1, "bindings.ini: ignoring an unreadable Walk key"),
+            }
+            continue;
+        }
         if out.eq_ignore_ascii_case("Headlights") {
             b.native_actions.headlights = single()?;
             continue;
@@ -1141,7 +1199,7 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool), String> {
             || [
                 b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear, b.right_stick_mouse,
                 b.native_actions.headlights, b.native_actions.quick_throw, b.native_actions.switch_shoulder,
-                b.native_actions.dive, b.native_actions.vehicle_aim,
+                b.native_actions.dive, b.native_actions.vehicle_aim, b.walk,
             ].contains(&key)
     };
     // Older files do not declare Horn. Never take N from another action
@@ -2504,7 +2562,8 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
     if gameplay && !analog {
         gameplay_controls.blocked_triggers = m.triggers.held_over;
     }
-    let pad = eval_pad(
+    let walk_held = b.walk != 0 && held(b.walk);
+    let mut pad = eval_pad(
         b,
         held,
         keys,
@@ -2517,7 +2576,25 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
         m.stick,
         gameplay_controls,
     );
+    walk_stick(&mut pad, b, foot_gameplay, context, rs_mouse_held, walk_held);
     Some(m.triggers.finish(pad, on_foot && !unlocked))
+}
+
+/// Slow walk: while `Walk` is held in on-foot gameplay, push the left stick
+/// only part way (`WalkScale`). Vehicles, aircraft, menus, minigames, the
+/// radio and the mouse right-stick hold keep the full stick.
+fn walk_stick(
+    pad: &mut PadState, b: &Bindings, foot_gameplay: bool, context: StickContext, rs_mouse_held: bool,
+    walk_held: bool,
+) {
+    if walk_held
+        && foot_gameplay
+        && !rs_mouse_held
+        && !matches!(context, StickContext::Minigame | StickContext::Radio)
+    {
+        pad.left_x *= b.walk_scale;
+        pad.left_y *= b.walk_scale;
+    }
 }
 
 
@@ -3977,6 +4054,57 @@ mod tests {
             assert_eq!(driving.buttons, LEFT_STICK | RIGHT_SHOULDER | space);
             assert_eq!(driving.left_y, 1.0);
         }
+    }
+
+    #[test]
+    fn walk_key_and_scale_parse() {
+        let b = parse("Walk = LAlt\nWalkScale = 0.5").unwrap();
+        assert_eq!((b.walk, b.walk_scale), (0xA4, 0.5));
+        assert_eq!(b.axes[5], [b'W']);
+        let scale = |value: &str| parse(&format!("MoveUp = W\nWalkScale = {value}")).unwrap().walk_scale;
+        assert_eq!(scale("40%"), 0.4);
+        assert_eq!(scale("1.5"), 1.0);
+        assert_eq!(scale("150%"), 1.0);
+        assert_eq!(scale("0"), 0.1);
+        assert_eq!(scale("-1"), 0.1);
+        assert_eq!(scale("fast"), 0.3);
+        assert_eq!(parse("MoveUp = W\nWalk = nonsense").unwrap().walk, 0);
+        let stock = parse(DEFAULT_BINDINGS_INI).unwrap();
+        assert_eq!((stock.walk, stock.walk_scale), (0, 0.3));
+    }
+
+    #[test]
+    fn walk_takes_one_side_of_a_shared_stick_modifier() {
+        let pair = |file: &str| {
+            let b = parse(file).unwrap();
+            (b.walk, b.right_stick_mouse)
+        };
+        assert_eq!(pair("MoveUp = W\nWalk = LAlt"), (0xA4, 0xA5));
+        assert_eq!(pair("MoveUp = W\nWalk = RAlt"), (0xA5, 0xA4));
+        assert_eq!(pair("MoveUp = W\nWalk = LAlt\nRightStickMouse = RAlt"), (0xA4, 0xA5));
+        assert_eq!(pair("MoveUp = W\nWalk = Alt"), (0, 0x12));
+        assert_eq!(pair("MoveUp = W\nWalk = P\nRightStickMouse = P"), (0, b'P'));
+        assert_eq!(parse("MoveUp = W\nRT = Mouse1\nWalk = O").unwrap().light_triggers[1], 0);
+    }
+
+    #[test]
+    fn walk_scales_the_left_stick_only_in_plain_foot_gameplay() {
+        let mut b = parse(DEFAULT_BINDINGS_INI).unwrap();
+        b.walk = 0xA4;
+        b.walk_scale = 0.5;
+        let full = PadState { left_x: 0.6, left_y: 0.8, ..PadState::default() };
+        let stick = |foot, context, rs_mouse, held| {
+            let mut pad = full;
+            walk_stick(&mut pad, &b, foot, context, rs_mouse, held);
+            (pad.left_x, pad.left_y)
+        };
+        assert_eq!(stick(true, StickContext::Idle, false, true), (0.3, 0.4));
+        assert_eq!(stick(true, StickContext::Inferred, false, true), (0.3, 0.4));
+        assert_eq!(stick(true, StickContext::Idle, false, false), (0.6, 0.8));
+        assert_eq!(stick(false, StickContext::Idle, false, true), (0.6, 0.8));
+        assert_eq!(stick(true, StickContext::Minigame, false, true), (0.6, 0.8));
+        assert_eq!(stick(true, StickContext::Radio, false, true), (0.6, 0.8));
+        assert_eq!(stick(true, StickContext::Idle, true, true), (0.6, 0.8));
     }
 
     #[test]

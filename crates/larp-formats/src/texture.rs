@@ -504,9 +504,9 @@ impl Layout {
         // larpcity/larp#4123). Thin layouts have one depth slice per slab.
         let slab_depth = u64::from(block[2]);
         let three_d = d.dimension == Dimension::Tex3d;
-        // Mip depths placed by a thick layout (thin ones store depth as
-        // slices).
-        let mip_depth = |i: u32| if thick { padded_dim(d.depth, i, 1) } else { 1 };
+        // Padded mip depths of a 3D texture (a thin one stores each depth
+        // slice as a slice, but its mips still span them).
+        let mip_depth = |i: u32| if three_d { padded_dim(d.depth, i, 1) } else { 1 };
         let depth_of = |i: u32| if three_d { dim(d.depth, i, 1) } else { 1 };
         let (width, height) = (|i| dim(d.width, i, d.block), |i| dim(d.height, i, d.block));
         let padded = |i| (padded_dim(d.width, i, d.block), padded_dim(d.height, i, d.block));
@@ -647,7 +647,7 @@ impl Layout {
                     depth_pitch: if thick {
                         mip_depth(i).next_multiple_of(BLOCK_256_3D[element_log2 as usize][2])
                     } else {
-                        1
+                        mip_depth(i)
                     },
                     offset: 0,
                     tail: Some(Tail {

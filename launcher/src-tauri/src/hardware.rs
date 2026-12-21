@@ -14,14 +14,27 @@ pub struct AdditionalAdapter {
 pub struct Hardware {
     pub gpu: Option<String>,
     pub vendor_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<u32>,
     vram_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_budget_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uma: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_shaders: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ray_tracing: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_adapters: Vec<AdditionalAdapter>,
-    logical_cores: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physical_cores: Option<usize>,
+    pub logical_cores: usize,
+    ram_bytes: Option<u64>,
     os: String,
 }
 
@@ -30,7 +43,12 @@ pub(crate) struct Adapter {
     pub(crate) luid: windows::Win32::Foundation::LUID,
     pub gpu: String,
     pub vendor: u32,
+    pub device_id: u32,
     pub vram: usize,
+    pub vram_budget: Option<u64>,
+    pub uma: Option<bool>,
+    pub mesh_shaders: Option<bool>,
+    pub ray_tracing: Option<bool>,
     pub umd: Option<u64>,
 }
 
@@ -48,12 +66,111 @@ pub(crate) fn nvidia_version(umd: u64) -> Option<(u32, u32)> {
 }
 
 #[cfg(windows)]
+unsafe fn probe_d3d12_caps(
+    adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1,
+) -> (Option<bool>, Option<bool>, Option<bool>) {
+    use windows::Win32::Graphics::{
+        Direct3D::D3D_FEATURE_LEVEL_12_0,
+        Direct3D12::{
+            D3D12_FEATURE_ARCHITECTURE1, D3D12_FEATURE_D3D12_OPTIONS5,
+            D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_ARCHITECTURE1,
+            D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
+            D3D12_MESH_SHADER_TIER_NOT_SUPPORTED, D3D12_RAYTRACING_TIER_1_1, D3D12CreateDevice,
+            ID3D12Device,
+        },
+    };
+
+    let mut device: Option<ID3D12Device> = None;
+    if unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+        return (None, None, None);
+    }
+    let Some(dev) = device else {
+        return (None, None, None);
+    };
+
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    let uma = unsafe {
+        dev.CheckFeatureSupport(
+            D3D12_FEATURE_ARCHITECTURE1,
+            (&raw mut arch).cast(),
+            size_of::<D3D12_FEATURE_DATA_ARCHITECTURE1>() as u32,
+        )
+    }
+    .is_ok()
+    .then(|| arch.UMA.as_bool());
+
+    let mut opts7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+    let mesh = unsafe {
+        dev.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS7,
+            (&raw mut opts7).cast(),
+            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS7>() as u32,
+        )
+    }
+    .is_ok()
+    .then(|| opts7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED);
+
+    let mut opts5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    let rt = unsafe {
+        dev.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS5,
+            (&raw mut opts5).cast(),
+            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS5>() as u32,
+        )
+    }
+    .is_ok()
+    .then(|| opts5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0);
+
+    (uma, mesh, rt)
+}
+
+#[cfg(windows)]
+fn physical_core_count() -> Option<usize> {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+
+    let mut len = 0u32;
+    // SAFETY: first call with null buffer queries the required byte length.
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    // SAFETY: buf is sized to `len` bytes and aligned enough for reading header fields via read_unaligned.
+    if unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+            &mut len,
+        )
+    }
+    .is_err()
+    {
+        return None;
+    }
+    let mut offset = 0usize;
+    let mut cores = 0usize;
+    while offset + 8 <= len as usize {
+        let size = u32::from_ne_bytes(buf[offset + 4..offset + 8].try_into().ok()?) as usize;
+        if size == 0 || offset + size > len as usize {
+            break;
+        }
+        cores += 1;
+        offset += size;
+    }
+    (cores > 0).then_some(cores)
+}
+
+#[cfg(windows)]
 // Keep setup, launch and diagnostics in the same DXGI preference order.
 pub(crate) fn adapters() -> Vec<Adapter> {
     use windows::{
         Win32::Graphics::Dxgi::{
             CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-            IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
+            DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1,
+            IDXGIAdapter3, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
         },
         core::Interface,
     };
@@ -64,7 +181,7 @@ pub(crate) fn adapters() -> Vec<Adapter> {
             return Vec::new();
         };
         let preferred = factory.cast::<IDXGIFactory6>().ok();
-        (0..)
+        let mut list: Vec<Adapter> = (0..)
             .map_while(|index| {
                 match &preferred {
                     Some(f) => f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
@@ -89,18 +206,61 @@ pub(crate) fn adapters() -> Vec<Adapter> {
                     .ok()
                     .filter(|v| *v > 0)
                     .map(|v| v as u64);
-                Some(Adapter {
-                    luid: desc.AdapterLuid,
-                    gpu: String::from_utf16_lossy(&desc.Description)
-                        .trim_end_matches('\0')
-                        .to_owned(),
-                    vendor: desc.VendorId,
-                    vram: desc.DedicatedVideoMemory,
-                    umd,
-                })
+                let vram_budget = device.cast::<IDXGIAdapter3>().ok().and_then(|a3| {
+                    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                    a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
+                        .ok()
+                        .filter(|()| info.Budget > 0)
+                        .map(|()| info.Budget)
+                });
+                Some((
+                    device,
+                    Adapter {
+                        luid: desc.AdapterLuid,
+                        gpu: String::from_utf16_lossy(&desc.Description)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                        vendor: desc.VendorId,
+                        device_id: desc.DeviceId,
+                        vram: desc.DedicatedVideoMemory,
+                        vram_budget,
+                        uma: None,
+                        mesh_shaders: None,
+                        ray_tracing: None,
+                        umd,
+                    },
+                ))
             })
-            .collect()
+            .enumerate()
+            .map(|(idx, (dxgi_dev, mut card))| {
+                // Only create a transient D3D12 probe on the primary adapter to keep startup instant.
+                if idx == 0 {
+                    let (uma, mesh, rt) = probe_d3d12_caps(&dxgi_dev);
+                    card.uma = uma;
+                    card.mesh_shaders = mesh;
+                    card.ray_tracing = rt;
+                }
+                card
+            })
+            .collect();
+        // Ensure a zero-VRAM secondary virtual/iGPU never outranks a discrete GPU if factory6 wasn't used.
+        if preferred.is_none() {
+            list.sort_by_key(|a| std::cmp::Reverse(a.vram));
+        }
+        list
     }
+}
+
+#[cfg(windows)]
+fn total_ram() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: status is writable and reports the size of the complete structure.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.ullTotalPhys)
 }
 
 #[cfg(windows)]
@@ -118,10 +278,17 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
     Hardware {
         gpu: primary.as_ref().map(|card| card.gpu.clone()),
         vendor_id: primary.as_ref().map(|card| card.vendor),
+        device_id: primary.as_ref().map(|card| card.device_id),
         vram_bytes: primary.as_ref().map(|card| card.vram),
+        vram_budget_bytes: primary.as_ref().and_then(|card| card.vram_budget),
+        uma: primary.as_ref().and_then(|card| card.uma),
+        mesh_shaders: primary.as_ref().and_then(|card| card.mesh_shaders),
+        ray_tracing: primary.as_ref().and_then(|card| card.ray_tracing),
         driver,
         driver_version,
         additional_adapters,
+        physical_cores: physical_core_count(),
+        ram_bytes: total_ram(),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
     }
@@ -177,10 +344,17 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vendor_id: None,
+        device_id: None,
         vram_bytes: None,
+        vram_budget_bytes: None,
+        uma: None,
+        mesh_shaders: None,
+        ray_tracing: None,
         driver: None,
         driver_version: None,
         additional_adapters: Vec::new(),
+        physical_cores: None,
+        ram_bytes: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
     }
@@ -195,7 +369,12 @@ mod tests {
             luid: Default::default(),
             gpu: format!("GPU {vendor:x}"),
             vendor,
+            device_id: 0x731f,
             vram: 8 << 30,
+            vram_budget: Some(7 << 30),
+            uma: Some(false),
+            mesh_shaders: Some(false),
+            ray_tracing: Some(false),
             umd,
         }
     }
@@ -243,6 +422,11 @@ mod tests {
             "Windows".into(),
         );
         assert_eq!(hw.vendor_id, Some(0x1002));
+        assert_eq!(hw.device_id, Some(0x731f));
+        assert_eq!(hw.vram_budget_bytes, Some(7 << 30));
+        assert_eq!(hw.mesh_shaders, Some(false));
+        assert_eq!(hw.ray_tracing, Some(false));
+        assert_eq!(hw.uma, Some(false));
         assert_eq!(hw.gpu.as_deref(), Some("GPU 1002"));
         assert!(hw.driver.is_none() && hw.driver_version.is_none());
         assert_eq!(hw.additional_adapters.len(), 2);

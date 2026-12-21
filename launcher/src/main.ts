@@ -1,3 +1,4 @@
+import { recommend, supportsDlss } from './recommend'
 import { runtimePlan, vendor } from './runtimePlan'
 import { updateFrameMetrics } from './frameMetrics'
 import { renderMods, type ModChange, type ModList } from './mods'
@@ -1382,7 +1383,7 @@ function renderHelixBannerOnPlay(): string {
     </div>`
 }
 
-type LowSpecPresetId = 'balanced' | 'performance' | 'quality' | 'ultrasafe'
+type LowSpecPresetId = 'pc' | 'balanced' | 'performance' | 'quality' | 'ultrasafe'
 
 interface LowSpecPresetSpec {
   id: LowSpecPresetId
@@ -1405,8 +1406,9 @@ const LOWSPEC_BASE_LAUNCH: Partial<LaunchOptions> = {
   lowspecMeshOpt: true,
   lowspecAliasTiled: true,
   lowspecMinimalBvh: true,
-  lowspecShadowMesh: 'far',
-  streamBudget: null,
+  lowspecShadowMesh: 'extended',
+  lowspecFramePacing: false,
+  streamBudget: 3000,
   cardBudget: null,
   keptMipsMb: null,
 }
@@ -1415,18 +1417,20 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
   {
     id: 'balanced',
     label: 'Balanced · 6 GB',
-    badge: 'Recommended',
-    summary: '1664×936 · XeSS Quality · −1 Textures',
+    badge: '6 GB',
+    summary: '1664×936 · FSR/DLSS Quality · Extended Shadows',
     launch: {
       ...LOWSPEC_BASE_LAUNCH,
       resolution: '1664x936',
       lowspecAmbientProfile: 'balanced',
+      lowspecShadowMesh: 'extended',
       lowspecMeshSlots: 16,
       lowspecStreamLargePct: 62,
       lowspecCopyCapPct: 45,
+      streamBudget: 3000,
     },
-    settings: () => ({
-      upscaler: 'xess',
+    settings: nvidia => ({
+      upscaler: nvidia ? 'dlss' : 'fsr',
       upscaler_mode: 'quality',
       upscaler_sharpening: '0.5',
       frame_generation: 'default',
@@ -1435,7 +1439,7 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
       motion_blur: 'off',
       depth_of_field: 'off',
       heat_haze: 'off',
-      draw_scale: '80%',
+      draw_scale: '75%',
       crowd_density: '65%',
       traffic_density: '65%',
     }),
@@ -1444,17 +1448,19 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
     id: 'performance',
     label: 'Max Performance',
     badge: 'Max FPS',
-    summary: '1664×936 · Fast Scale · Lower Crowd',
+    summary: '1664×936 · Balanced Scale · Far Shadows',
     launch: {
       ...LOWSPEC_BASE_LAUNCH,
       resolution: '1664x936',
       lowspecAmbientProfile: 'performance',
+      lowspecShadowMesh: 'far',
       lowspecMeshSlots: 16,
       lowspecStreamLargePct: 58,
       lowspecCopyCapPct: 40,
+      streamBudget: 3000,
     },
-    settings: () => ({
-      upscaler: 'fsr',
+    settings: nvidia => ({
+      upscaler: nvidia ? 'dlss' : 'fsr',
       upscaler_mode: 'balanced',
       upscaler_sharpening: '0.4',
       frame_generation: 'default',
@@ -1477,12 +1483,14 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
       ...LOWSPEC_BASE_LAUNCH,
       resolution: '1920x1080',
       lowspecAmbientProfile: 'balanced',
-      lowspecMeshSlots: 24,
+      lowspecShadowMesh: 'off',
+      lowspecMeshSlots: 16,
       lowspecStreamLargePct: 75,
       lowspecCopyCapPct: 55,
+      streamBudget: null,
     },
     settings: nvidia => ({
-      upscaler: nvidia ? 'dlss' : 'xess',
+      upscaler: nvidia ? 'dlss' : 'fsr',
       upscaler_mode: 'quality',
       upscaler_sharpening: '0.3',
       frame_generation: 'default',
@@ -1505,9 +1513,10 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
       ...LOWSPEC_BASE_LAUNCH,
       resolution: '1280x720',
       lowspecAmbientProfile: 'performance',
-      lowspecMeshSlots: 12,
+      lowspecShadowMesh: 'far',
+      lowspecMeshSlots: 16,
       lowspecStreamLargePct: 52,
-      lowspecCopyCapPct: 35,
+      lowspecCopyCapPct: 40,
       streamBudget: 2500,
     },
     settings: () => ({
@@ -1527,9 +1536,52 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
   },
 ]
 
-function activeLowSpecPreset(): LowSpecPresetId | null {
-  const nvidia = isNvidiaGpu()
-  for (const preset of LOWSPEC_PRESETS) {
+function pcPreset(): LowSpecPresetSpec | undefined {
+  const plan = recommend(hardware)
+  if (!plan) return
+  const base = LOWSPEC_PRESETS.find(p => p.id === plan.preset)!
+  const hlxVerified = ['helixsr', 'fsr'].every(id => packages.some(p => p.id === id && p.status === 'Verified'))
+  const hlx = plan.prefersHlxFsr4 && hlxVerified
+  const settings: Values = {
+    upscaler: plan.upscaler,
+    upscaler_mode: plan.upscalerMode,
+    upscaler_sharpening: plan.sharpening,
+    frame_generation: 'default',
+    frame_generator: 'default',
+    texture_detail: plan.textureDetail,
+    motion_blur: 'off',
+    depth_of_field: plan.preset === 'quality' ? 'default' : 'off',
+    heat_haze: plan.preset === 'quality' ? 'default' : 'off',
+    draw_scale: plan.drawScale,
+    crowd_density: plan.crowdDensity,
+    traffic_density: plan.trafficDensity,
+  }
+  return {
+    ...base,
+    id: 'pc',
+    label: 'Recommended for this PC',
+    launch: {
+      ...base.launch,
+      resolution: plan.resolution,
+      streamBudget: plan.budget,
+      useMfgUnlocker: false,
+      lowspecSkipDeadRt: plan.skipDeadRt,
+      lowspecMinimalBvh: plan.minimalBvh,
+      lowspecAmdFastFp: plan.amdFastFp,
+      lowspecShadowMesh: plan.shadowMesh,
+      lowspecAmbientProfile: plan.ambientProfile,
+      lowspecStreamLargePct: plan.streamLargePct,
+      lowspecCopyCapPct: plan.copyCapPct,
+      lowspecFsrVariant: hlx ? 'hlx-full' : 'standard',
+      lowspecFramePacing: false,
+    },
+    settings: () => settings,
+  }
+}
+
+function activeLowSpecPreset(pc?: LowSpecPresetSpec): LowSpecPresetId | null {
+  const nvidia = supportsDlss(hardware)
+  for (const preset of pc ? [pc, ...LOWSPEC_PRESETS] : LOWSPEC_PRESETS) {
     const launchMatch = Object.entries(preset.launch).every(
       ([k, v]) => config.launch[k as keyof LaunchOptions] === v,
     )
@@ -1547,10 +1599,11 @@ function activeLowSpecPreset(): LowSpecPresetId | null {
 }
 
 async function applyLowSpecPreset(id: LowSpecPresetId, flashPrefix?: string): Promise<void> {
-  const preset = LOWSPEC_PRESETS.find(p => p.id === id)
+  if (id === 'pc' && (!ready || isBusyProcess() || runtimeBusy || updateInstalling)) return
+  const preset = id === 'pc' ? pcPreset() : LOWSPEC_PRESETS.find(p => p.id === id)
   if (!preset) return
   Object.assign(config.launch, preset.launch)
-  const desired = preset.settings(isNvidiaGpu())
+  const desired = preset.settings(supportsDlss(hardware))
   for (const [key, nextVal] of Object.entries(desired)) {
     if (nextVal === 'default') delete values[key]
     else values[key] = nextVal
@@ -1577,6 +1630,7 @@ const PRESERVED_ON_LOWSPEC_RESET = new Set<keyof LaunchOptions>([
 ])
 
 async function resetAllToLowSpecRecommended(): Promise<void> {
+  if (!ready || isBusyProcess() || runtimeBusy || updateInstalling) return
   // Restore every graphics, upscaling, VRAM, engine & LowSpec launch option to defaultLaunch
   // while keeping personal settings (paths, saves, language, theme, controls/DualSense, mods).
   for (const key of Object.keys(boot.defaultLaunch) as (keyof LaunchOptions)[]) {
@@ -1594,13 +1648,52 @@ async function resetAllToLowSpecRecommended(): Promise<void> {
     delete values[key]
     pendingSettingWrites[key] = 'default'
   }
-  await applyLowSpecPreset('balanced', 'Recommended LowSpec restored')
+  // Unified with "Recommended for this PC" so Reset always restores the hardware-matched
+  // profile (e.g. HLX FSR 4 Full + Extended shadows + --stream-budget 3000 on 6 GB AMD).
+  const target: LowSpecPresetId = pcPreset() ? 'pc' : 'balanced'
+  await applyLowSpecPreset(target, 'Recommended LowSpec restored')
 }
 
 function renderLowSpecPresetBar(): string {
-  const active = activeLowSpecPreset()
+  const pc = pcPreset()
+  const active = activeLowSpecPreset(pc)
+  const proposal = pc?.settings(supportsDlss(hardware))
+  const vramLabel = hardware?.vramBytes
+    ? formatBytes(hardware.vramBytes) + (hardware.uma ? ' UMA' : ' VRAM')
+    : ''
+  const meshTag = hardware?.meshShaders === false ? 'NoMesh' : hardware?.meshShaders === true ? 'Mesh' : ''
+  const details = hardware && pc && proposal ? [
+    hardware.gpu, vramLabel, meshTag,
+    hardware.ramBytes ? formatBytes(hardware.ramBytes) + ' RAM' : '',
+    t('{0} CPU threads', hardware.logicalCores),
+  ].filter(Boolean).join(' · ') : ''
+  const upscalerLabel = proposal && pc
+    ? (proposal.upscaler === 'fsr' && pc.launch.lowspecFsrVariant === 'hlx-full'
+        ? 'HLX FSR 4 Full'
+        : proposal.upscaler.toUpperCase())
+    : ''
+  const shadowLabel = pc?.launch.lowspecShadowMesh === 'extended'
+    ? t('Extended shadows')
+    : pc?.launch.lowspecShadowMesh === 'far'
+      ? t('Balanced shadows')
+      : t('Full shadows')
+  const preview = pc && proposal ? [
+    pc.launch.resolution, upscalerLabel, t(formatChoiceLabel(proposal.upscaler_mode)),
+    shadowLabel,
+    t('Textures'), proposal.texture_detail === 'default' ? t('Full') : t(formatChoiceLabel(proposal.texture_detail)),
+    t('Draw distance'), proposal.draw_scale, t('Crowd'), proposal.crowd_density, t('Traffic'), proposal.traffic_density,
+    t('Frame generation'), t('Off'),
+  ].join(' · ') : ''
   return `
     <div class="lowspec-presets-block">
+      ${pc ? `<div class="pc-suggestion">
+        <div><strong>${tx(pc.label)}</strong><small>${esc(details)}</small>
+          <small>${esc(preview)}</small></div>
+        <button type="button" class="btn sm" data-lowspec-preset="pc"
+          ${active === 'pc' || isBusyProcess() || runtimeBusy || updateInstalling ? 'disabled' : ''}>
+          ${active === 'pc' ? tx('Applied') : tx('Apply')}
+        </button>
+      </div>` : `<small>${hardwarePending ? tx('Detecting…') : tx('Insufficient hardware information for a recommendation.')}</small>`}
       <div class="lowspec-presets-head">
         <span class="lowspec-presets-label">${tx('LowSpec Presets')}</span>
         <button type="button" class="link-btn quiet" data-action="reset-lowspec-recommended" title="${tx('Restore tested LowSpec defaults without touching saves or paths')}">
@@ -1659,6 +1752,11 @@ function renderQuickGraphicsInner(): string {
         t('FSR Variant'),
         t('Standard uses AMD FSR 3.1. HLX FSR 4 Full (4.1.2) improves image quality and stability; Lite targets higher FPS.'),
         renderLaunchSelectHtml('quick-fsr-variant', 'lowspecFsrVariant'),
+      ) : ''}
+      ${typeof renderLaunchSelectHtml === 'function' ? row(
+        t('Shadow reach'),
+        t('Extended (0+1+2) pushes shadow pop-in farther; Balanced (0+1) maximizes FPS.'),
+        renderLaunchSelectHtml('quick-shadow-mesh', 'lowspecShadowMesh'),
       ) : ''}
       ${row(
         t('Frame generation'),

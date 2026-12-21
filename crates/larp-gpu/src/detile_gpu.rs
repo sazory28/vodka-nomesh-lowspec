@@ -90,18 +90,36 @@ fn output_buffer_in<T: Clone>(
         return None;
     }
     let mut pool = scratch.lock().unwrap_or_else(|e| e.into_inner());
-    for arena in &pool.arenas {
+    // Best-fit among active arenas first so smaller mips leave a larger
+    // contiguous tail in the less-full arena before falling back to an idle one.
+    let mut best_active = None;
+    let mut idle_idx = None;
+    for (idx, arena) in pool.arenas.iter().enumerate() {
         // The pool is the only owner once all submitted work has retired.
         // Only this lock can hand out a new reservation on an idle arena.
-        let at = if Arc::strong_count(arena) == 1 {
-            0
-        } else {
-            arena.used.load(Ordering::Relaxed)
-        };
-        if at + len <= SCRATCH_BYTES {
-            arena.used.store(at + len, Ordering::Relaxed);
-            return Some((arena.buffer.clone(), at, arena.clone()));
+        if Arc::strong_count(arena) == 1 {
+            if idle_idx.is_none() {
+                idle_idx = Some(idx);
+            }
+            continue;
         }
+        let at = arena.used.load(Ordering::Relaxed);
+        if at + len <= SCRATCH_BYTES && best_active.is_none_or(|(_, used)| at > used) {
+            best_active = Some((idx, at));
+            if at + len == SCRATCH_BYTES {
+                break;
+            }
+        }
+    }
+    if let Some((idx, at)) = best_active {
+        let arena = &pool.arenas[idx];
+        arena.used.store(at + len, Ordering::Relaxed);
+        return Some((arena.buffer.clone(), at, arena.clone()));
+    }
+    if let Some(idx) = idle_idx {
+        let arena = &pool.arenas[idx];
+        arena.used.store(len, Ordering::Relaxed);
+        return Some((arena.buffer.clone(), 0, arena.clone()));
     }
     if pool.creating || pool.arenas.len() >= SCRATCH_ARENAS {
         return None;

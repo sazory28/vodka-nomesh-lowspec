@@ -1,6 +1,14 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Recommended for this PC": "이 PC에 권장하는 설정",
+  "{0} CPU threads": "CPU 스레드 {0}개",
+  "Textures": "텍스처",
+  "Crowd": "보행자",
+  "Traffic": "교통량",
+  "Applied": "적용됨",
+  "Insufficient hardware information for a recommendation.": "추천에 필요한 하드웨어 정보가 부족합니다.",
+  "Restore LowSpec defaults": "LowSpec 기본값 복원",
   "NoMesh releases": "NoMesh 릴리스",
   "Dittosr": "DittoSR",
   "Mvfg": "MVFG",
@@ -1369,5 +1377,19 @@ export default {
   "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "검증된 HelixSR 3.4.1(HLX FSR 4.1.2 Full 및 Lite)을 한 번의 클릭으로 다운로드합니다.",
   "Install HelixSR": "HelixSR 설치",
   "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
-  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0",
+  "Shadow reach": "그림자 거리",
+  "Controls how far emulated shadow meshes render. Extended (0+1+2) pushes pop-in farther at minimal FPS cost; Balanced (0+1) maximizes FPS.": "에뮬레이션된 그림자 메시의 렌더링 거리를 조절합니다. 확장(0+1+2)은 최소 FPS 손실로 팝인을 밀어내고, 균형(0+1)은 FPS를 극대화합니다.",
+  "Extended (0+1+2) pushes shadow pop-in farther; Balanced (0+1) maximizes FPS.": "확장(0+1+2)은 그림자 팝인을 멀리 밀어내고, 균형(0+1)은 FPS를 극대화합니다.",
+  "Full (All cascades)": "전체 (모든 캐스케이드)",
+  "Extended · 0+1+2 (Recommended)": "확장 · 0+1+2 (권장)",
+  "Balanced · 0+1 (Max FPS)": "균형 · 0+1 (최대 FPS)",
+  "Minimal (No shadow meshes)": "최소 (그림자 메시 없음)",
+  "Extended shadows": "확장 그림자",
+  "Balanced shadows": "균형 그림자",
+  "Full shadows": "전체 그림자",
+  "Smooth frame pacing": "부드러운 프레임 페이싱",
+  "Adaptive flip pacing (#2566) for steadier frame intervals when FPS is below the cap.": "FPS가 제한 미만일 때 더 일정한 프레임 간격을 유지하는 적응형 페이싱(#2566)입니다.",
+  "1664×936 · FSR/DLSS Quality · Extended Shadows": "1664×936 · FSR/DLSS 품질 · 확장 그림자",
+  "1664×936 · Balanced Scale · Far Shadows": "1664×936 · 균형 스케일 · 원거리 그림자"
 } satisfies Record<string, string>

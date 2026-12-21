@@ -1,6 +1,15 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Recommended for this PC": "Recommandé pour ce PC",
+  "{0} CPU threads": "{0} threads CPU",
+  "Textures": "Textures",
+  "Draw distance": "Distance d’affichage",
+  "Crowd": "Piétons",
+  "Traffic": "Circulation",
+  "Applied": "Appliqué",
+  "Insufficient hardware information for a recommendation.": "Les données matérielles sont insuffisantes pour recommander un profil.",
+  "Restore LowSpec defaults": "Rétablir les réglages LowSpec",
   "NoMesh releases": "Versions de NoMesh",
   "Dittosr": "DittoSR",
   "Mvfg": "MVFG",
@@ -1401,5 +1410,19 @@ export default {
   "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "Téléchargez HelixSR 3.4.1 vérifié (HLX FSR 4.1.2 Full et Lite) en un clic.",
   "Install HelixSR": "Installer HelixSR",
   "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
-  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0",
+  "Shadow reach": "Portée des ombres",
+  "Controls how far emulated shadow meshes render. Extended (0+1+2) pushes pop-in farther at minimal FPS cost; Balanced (0+1) maximizes FPS.": "Contrôle la distance de rendu des ombres émulées. Étendue (0+1+2) repousse le pop-in pour un coût minime en FPS ; Équilibrée (0+1) maximise les FPS.",
+  "Extended (0+1+2) pushes shadow pop-in farther; Balanced (0+1) maximizes FPS.": "Étendue (0+1+2) repousse le pop-in des ombres ; Équilibrée (0+1) maximise les FPS.",
+  "Full (All cascades)": "Complète (toutes les cascades)",
+  "Extended · 0+1+2 (Recommended)": "Étendue · 0+1+2 (Recommandé)",
+  "Balanced · 0+1 (Max FPS)": "Équilibrée · 0+1 (FPS max)",
+  "Minimal (No shadow meshes)": "Minimale (sans maillages d'ombre)",
+  "Extended shadows": "Ombres étendues",
+  "Balanced shadows": "Ombres équilibrées",
+  "Full shadows": "Ombres complètes",
+  "Smooth frame pacing": "Cadencement fluide des images",
+  "Adaptive flip pacing (#2566) for steadier frame intervals when FPS is below the cap.": "Cadencement adaptatif (#2566) pour des intervalles plus réguliers sous la limite de FPS.",
+  "1664×936 · FSR/DLSS Quality · Extended Shadows": "1664×936 · FSR/DLSS Qualité · Ombres étendues",
+  "1664×936 · Balanced Scale · Far Shadows": "1664×936 · Équilibré · Ombres lointaines"
 } satisfies Record<string, string>

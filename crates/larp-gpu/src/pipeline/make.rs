@@ -1479,7 +1479,8 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         bump(p);
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    let waited = account_budget_wait(elapsed, left, crate::host::note_hitch_us);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.frame == frame {
@@ -1503,6 +1504,13 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
     });
     KEPT[usize::from(!kept)].fetch_add(1, Ordering::Relaxed);
     KEPT_MS.fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
+}
+
+// A synchronous make or a late wake can exceed the reservation. Report
+// the entire stall once, but charge at most the time reserved for it.
+fn account_budget_wait(elapsed: Duration, left: Duration, note: impl FnOnce(usize, u64)) -> Duration {
+    note(crate::host::HITCH_PSO_WAIT, elapsed.as_micros() as u64);
+    elapsed.min(left)
 }
 
 /// Waits past the frames' budgets ([`wait_lasting`]) that ended with the
@@ -1696,7 +1704,7 @@ fn listed_quad_key<'a>(recorded: &[(&str, String)], p: &'a Pending) -> Cow<'a, s
 
 /// A quad draw also uses the base pipeline. Older histories may contain
 /// just the base in quad-pipelines.txt or just the variant's drawn key.
-fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
+pub(super) fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
     let variant = quads.contains(key) || drawn.contains(&quad_key(key));
     (variant || drawn.contains(key), variant)
 }
@@ -1742,20 +1750,20 @@ fn listed(drawn_only: bool) {
         if !drawn_only {
             super::manifest::load();
         }
-        let mut list = super::created::list();
         let with_variant = prior_quads();
         let drawn_keys = prior_draws();
-        let count = list.len();
+        let (list, count) = if drawn_only {
+            super::created::drawn_list(|key| drawn_history(key, drawn_keys, with_variant).0)
+        } else {
+            let all = super::created::list();
+            let count = all.len();
+            (all, count)
+        };
         // Some world geometry is created for the first time mid-drive.
         // Lazy creation alone cannot prepare it before the immediate draw.
         // Filter before resolving shaders so unused permutations retain
         // neither a container nor a shared Pending for the entire session.
         let mut containers = if drawn_only {
-            list.retain(|record| {
-                !record.shaders.is_empty()
-                    && !matches!(record.shaders.as_slice(), [only] if only.0 == "compute")
-                    && drawn_history(&record.key(), drawn_keys, with_variant).0
-            });
             let hashes = list.iter().flat_map(|record| record.shaders.iter().map(|(_, h)| h.as_str())).collect();
             super::created::selected_containers(&hashes)
         } else {
@@ -2262,7 +2270,8 @@ fn wait(p: &Pending, frame: u64) {
     } else {
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    let waited = account_budget_wait(elapsed, left, crate::host::note_hitch_us);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
@@ -2273,7 +2282,7 @@ fn wait(p: &Pending, frame: u64) {
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(
         crate::copystat::C::PipelineWaitUs,
-        started.elapsed().as_micros() as u64,
+        elapsed.as_micros() as u64,
     );
     #[cfg(feature = "diagnostics")]
     p.evidence.budget_wait_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
@@ -2318,6 +2327,20 @@ struct Queue {
     // One shared grace interval for previously drawn graphics. An expired
     // deadline stays expired even if more jobs or workers arrive.
     preload_deadline: Option<Instant>,
+}
+
+/// Compute LUT-baking shaders consistently dispatched during title entry
+/// before the world loads (Informe 14: up to 0.9–3.8 s blocking waits when
+/// queued behind ~2,600 other compute pipelines). Push them to the front of
+/// `compute_queued` without changing RAM budgets or the eligible set.
+const EARLY_COMPUTE_LUT_SHADERS: [&str; 3] = [
+    "052a2316a03b9ba1", // CS_LUT3DBakeColorGradingAdjustments
+    "a133bf0a24aff410", // CS_BakeLUT_2DBezier_2Segment_LinearShaper
+    "4c0ac499ad613809", // CS_BakeLUT_2DBezier_3Segment_LinearShaper
+];
+
+fn is_early_compute_lut(p: &Pending) -> bool {
+    matches!(p.shaders.as_slice(), [only] if only.stage == "compute" && EARLY_COMPUTE_LUT_SHADERS.contains(&only.hash.as_str()))
 }
 
 impl Queue {
@@ -2478,7 +2501,11 @@ impl Queue {
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            if is_early_compute_lut(p) {
+                self.compute_queued.push_front(p.clone());
+            } else {
+                self.compute_queued.push_back(p.clone());
+            }
         } else {
             match p.preload_tier() {
                 TIER_DRAWN => self.preload_drawn.push_back(p.clone()),
@@ -3424,6 +3451,19 @@ fn say_drained() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn budget_wait_reports_full_elapsed_once_on_completion_and_timeout() {
+        let left = Duration::from_micros(500);
+        for (elapsed_us, charged_us) in [(123, 123), (500, 500), (701, 500)] {
+            let mut recorded = Vec::new();
+            let charged = account_budget_wait(Duration::from_micros(elapsed_us), left, |slot, us| {
+                recorded.push((slot, us));
+            });
+            assert_eq!(recorded, [(crate::host::HITCH_PSO_WAIT, elapsed_us)]);
+            assert_eq!(charged, Duration::from_micros(charged_us));
+        }
+    }
+
     #[cfg(feature = "diagnostics")]
     #[test]
     fn drop_evidence_distinguishes_preload_admission_from_tier_and_prior_warming() {
@@ -3486,7 +3526,7 @@ mod tests {
     fn amd_pipeline_exceptions_are_narrow_and_overridable() {
         assert_eq!(worker_limits(32, Some(128), None, true), (8, 8));
         assert_eq!(worker_limits(32, Some(128), None, false), (24, 24));
-        assert_eq!(worker_limits(32, Some(16), None, true), (4, 4));
+        assert_eq!(worker_limits(32, Some(16), None, true), (4, 6));
         assert_eq!(worker_limits(32, Some(128), Some(12), true), (12, 12));
     }
 
@@ -3984,7 +4024,7 @@ mod tests {
             worker_plan(12, Some(31), asked, false, Some(5 * GIB), in_world, recover)
         };
         assert_eq!(plan(None, None, false), WorkerPlan { steady: 3, initial: 3, spawn: 3 });
-        assert_eq!(plan(None, None, true), WorkerPlan { steady: 3, initial: 3, spawn: 8 });
+        assert_eq!(plan(None, None, true), WorkerPlan { steady: 3, initial: 3, spawn: 10 });
         for n in [1, 4, 12] {
             assert_eq!(plan(Some(n), None, true), WorkerPlan { steady: n, initial: n, spawn: n });
         }

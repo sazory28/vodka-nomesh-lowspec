@@ -347,6 +347,34 @@ pub(crate) fn resource_fits(texture: &windows::Win32::Graphics::Direct3D12::ID3D
 }
 
 
+// Resolving a mask can record an alias copy from another input. Complete
+// every copy in the original layouts before moving any resource for FSR.
+fn with_dispatch_resources<T, R>(
+    original: [u32; RESOURCE_COUNT],
+    resolve: impl FnMut(usize) -> Option<T>,
+    tracked: impl Fn(usize) -> bool,
+    mut transition: impl FnMut(usize, u32, u32),
+    record: impl FnOnce([Option<T>; RESOURCE_COUNT], [u32; RESOURCE_COUNT]) -> R,
+) -> R {
+    let host: [_; RESOURCE_COUNT] = std::array::from_fn(resolve);
+    let mut stated = original;
+    for i in 0..RESOURCE_COUNT {
+        let need = if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
+        if host[i].is_some() && original[i] & need == 0 && tracked(i) {
+            transition(i, ffx::legacy_state(original[i]), ffx::legacy_state(need));
+            stated[i] = need;
+        }
+    }
+    let result = record(host, stated);
+    // Restore exactly the layouts we changed, even for a skipped or failed dispatch.
+    for i in (0..RESOURCE_COUNT).rev() {
+        if stated[i] != original[i] {
+            transition(i, ffx::legacy_state(stated[i]), ffx::legacy_state(original[i]));
+        }
+    }
+    result
+}
+
 pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
@@ -374,78 +402,63 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         let named = title.resources.map(|r| r.resource as This);
-        // Each resource stated as the title states it, where that holds
-        // the runtime's use; else moved for the dispatch (module comment).
-        let needs = |i: usize| if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
-        let mut transitions = [(0usize, 0u32, 0u32); RESOURCE_COUNT];
-        let mut count = 0;
-        for (i, &resource) in named.iter().enumerate() {
-            if !resource.is_null()
-                && crate::resource::host_side(resource).is_some()
-                && title.resources[i].state & needs(i) == 0
-            {
-                transitions[count] = (i, ffx::legacy_state(title.resources[i].state), ffx::legacy_state(needs(i)));
-                count += 1;
-            }
-        }
-        let moved = &transitions[..count];
-        for &(i, from, to) in moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
-        }
-        let host = std::array::from_fn(|i| match i {
-            OUTPUT => crate::dlss::output_resource(list, named[i]),
-            _ => crate::dlss::input_resource(list, named[i]),
-        });
-        let mut slots = [0; REQUIRED.len()];
-        let missing = missing_slots(&host, &mut slots);
         let output = if title.upscale == [0, 0] { runtime.max_upscale } else { title.upscale };
         let motion = if ctx_flags & DISPLAY_RESOLUTION_MV != 0 { output } else { title.render };
         let sizes = [title.render, title.render, motion, output];
-        let fits = REQUIRED.into_iter().zip(sizes).all(|(i, size)| host[i].is_some_and(|r| resource_fits(r, size)));
-        let mut result = None;
-        if missing.is_empty() && fits {
-            let mut d = title;
-            d.header.next = std::ptr::null_mut();
-            d.command_list = list.list.as_raw();
-            for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
-                *resource = match host[i] {
-                    Some(h) => ffx::resource(h, stated),
-                    None => ffx::Resource::NONE,
-                };
-            }
-            let sharpness = crate::sharpen::strength();
-            d.sharpen = u8::from(sharpness > 0.0);
-            d.sharpness = sharpness;
-            let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
-            let mut history = runtime.history.lock().unwrap_or_else(|e| e.into_inner());
-            let frame = crate::frame::current();
-            history.begin_epoch(crate::dlss::temporal_epoch());
-            let (frame_ms, invalid_time) = history::frame_time(d.frame_ms);
-            d.frame_ms = frame_ms;
-            temporal_reset = history.reset(title.render, output, frame, temporal_reset || invalid_time);
-            d.reset = u8::from(temporal_reset);
-            // SAFETY: the runtime's context, an open host list and live
-            // host resources.
-            crate::cardzones::own(list, "layer: upscaler (FSR)");
-            let dispatched = unsafe { (api.dispatch)(&mut *context, &d.header) };
-            history.record(title.render, output, frame, dispatched == ffx::OK);
-            result = Some(dispatched);
-        } else {
-            runtime.history.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
-            SKIPPED.fetch_add(1, Relaxed);
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Relaxed) {
-                tracing::warn!(
-                    missing = ?missing,
-                    "FSR: a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
-                     motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
-                );
-            }
-        }
-        for &(i, from, to) in moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
-        }
+        let result = with_dispatch_resources(
+            title.resources.map(|r| r.state),
+            |i| match i {
+                OUTPUT => crate::dlss::output_resource(list, named[i]),
+                _ => crate::dlss::input_resource(list, named[i]),
+            },
+            |i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some(),
+            |i, from, to| crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to),
+            |host, stated| {
+                let mut slots = [0; REQUIRED.len()];
+                let missing = missing_slots(&host, &mut slots);
+                let fits = REQUIRED.into_iter().zip(sizes).all(|(i, size)| host[i].is_some_and(|r| resource_fits(r, size)));
+                if missing.is_empty() && fits {
+                    let mut d = title;
+                    d.header.next = std::ptr::null_mut();
+                    d.command_list = list.list.as_raw();
+                    for (i, resource) in d.resources.iter_mut().enumerate() {
+                        *resource = match host[i] {
+                            Some(h) => ffx::resource(h, stated[i]),
+                            None => ffx::Resource::NONE,
+                        };
+                    }
+                    let sharpness = crate::sharpen::strength();
+                    d.sharpen = u8::from(sharpness > 0.0);
+                    d.sharpness = sharpness;
+                    let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut history = runtime.history.lock().unwrap_or_else(|e| e.into_inner());
+                    let frame = crate::frame::current();
+                    history.begin_epoch(crate::dlss::temporal_epoch());
+                    let (frame_ms, invalid_time) = history::frame_time(d.frame_ms);
+                    d.frame_ms = frame_ms;
+                    temporal_reset = history.reset(title.render, output, frame, temporal_reset || invalid_time);
+                    d.reset = u8::from(temporal_reset);
+                    // SAFETY: the runtime's context, an open host list and live
+                    // host resources.
+                    crate::cardzones::own(list, "layer: upscaler (FSR)");
+                    let dispatched = unsafe { (api.dispatch)(&mut *context, &d.header) };
+                    history.record(title.render, output, frame, dispatched == ffx::OK);
+                    Some(dispatched)
+                } else {
+                    runtime.history.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
+                    SKIPPED.fetch_add(1, Relaxed);
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::warn!(
+                            missing = ?missing,
+                            "FSR: a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
+                             motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
+                        );
+                    }
+                    None
+                }
+            },
+        );
         let Some(result) = result else {
             runtime.history.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
             crate::dlssfg::missing(title_list);

@@ -1,6 +1,15 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Recommended for this PC": "此電腦的建議設定",
+  "{0} CPU threads": "{0} 個 CPU 執行緒",
+  "Textures": "材質",
+  "Draw distance": "繪製距離",
+  "Crowd": "行人",
+  "Traffic": "車流量",
+  "Applied": "已套用",
+  "Insufficient hardware information for a recommendation.": "硬體資訊不足，無法提供建議。",
+  "Restore LowSpec defaults": "還原 LowSpec 預設設定",
   "NoMesh releases": "NoMesh 發布版本",
   "Dittosr": "DittoSR",
   "Mvfg": "MVFG",
@@ -1398,5 +1407,19 @@ export default {
   "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "一鍵下載經 SHA-256 驗證的 HelixSR 3.4.1（HLX FSR 4.1.2 Full 與 Lite）。",
   "Install HelixSR": "安裝 HelixSR",
   "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
-  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0",
+  "Shadow reach": "陰影距離",
+  "Controls how far emulated shadow meshes render. Extended (0+1+2) pushes pop-in farther at minimal FPS cost; Balanced (0+1) maximizes FPS.": "控制模擬陰影網格的繪製距離。延伸 (0+1+2) 以極低 FPS 成本推遠陰影跳現；平衡 (0+1) 優先最高 FPS。",
+  "Extended (0+1+2) pushes shadow pop-in farther; Balanced (0+1) maximizes FPS.": "延伸 (0+1+2) 推遠陰影跳現；平衡 (0+1) 優先最高 FPS。",
+  "Full (All cascades)": "完整（全部級聯）",
+  "Extended · 0+1+2 (Recommended)": "延伸 · 0+1+2（建議）",
+  "Balanced · 0+1 (Max FPS)": "平衡 · 0+1（最高 FPS）",
+  "Minimal (No shadow meshes)": "最低（無陰影網格）",
+  "Extended shadows": "延伸陰影",
+  "Balanced shadows": "平衡陰影",
+  "Full shadows": "完整陰影",
+  "Smooth frame pacing": "平滑影格步調",
+  "Adaptive flip pacing (#2566) for steadier frame intervals when FPS is below the cap.": "當 FPS 低於上限時啟用自適應步調 (#2566)，使影格間隔更穩定。",
+  "1664×936 · FSR/DLSS Quality · Extended Shadows": "1664×936 · FSR/DLSS 品質 · 延伸陰影",
+  "1664×936 · Balanced Scale · Far Shadows": "1664×936 · 平衡縮放 · 遠景陰影"
 } satisfies Record<string, string>

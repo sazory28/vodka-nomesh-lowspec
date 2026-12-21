@@ -1025,11 +1025,22 @@ fn listed<'a>(body: &'a [u8], streams: &mut HashMap<&'a [u8], Rc<Stream>>) -> Op
 /// The records of a file's bytes, and the length up to the last whole one
 /// (0 for a file of another tag, or none).
 fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
+    let (records, whole, _) = parse_matching(bytes, None);
+    (records, whole)
+}
+
+/// Filter lazy replay before retaining the shader strings. A bounded set of
+/// strong references keeps Stream's weak decode cache useful for this scan
+/// only. Full replay and the on-disk representation remain unchanged.
+fn parse_matching(bytes: &[u8], keep: Option<&dyn Fn(&str) -> bool>) -> (Vec<Listed>, u64, usize) {
+    const MAX_PINNED: usize = 2048;
+    let mut pinned = Vec::new();
+    let mut count = 0;
     // Borrow the keys from the input. Only complete stream bytes survive parsing.
     let mut streams = HashMap::new();
     let mut records = Vec::new();
     if !bytes.starts_with(TAG) {
-        return (records, 0);
+        return (records, 0, 0);
     }
     let mut at = Reader(&bytes[TAG.len()..]);
     let mut whole = TAG.len();
@@ -1037,9 +1048,26 @@ fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
         listed(body, &mut streams).map(|l| (len, l))
     }) {
         whole += 4 + record.0 as usize;
-        records.push(record.1);
+        count += 1;
+        let item = record.1;
+        if let Some(keep) = keep {
+            if item.shaders.is_empty() || matches!(item.shaders.as_slice(), [only] if only.0 == "compute") {
+                continue;
+            }
+            let cold = pinned.len() < MAX_PINNED
+                && item.state.as_ref().is_some_and(|s| s.decoded.borrow().strong_count() == 0);
+            let graphics = item.graphics();
+            let key = record_key(&item.shaders, graphics.as_deref());
+            if cold && let Some(state) = graphics {
+                pinned.push(state);
+            }
+            if !keep(&key) {
+                continue;
+            }
+        }
+        records.push(item);
     }
-    (records, whole as u64)
+    (records, whole as u64, count)
 }
 
 #[cfg(test)]
@@ -1055,6 +1083,62 @@ mod stream_tests {
         let body = record.body();
         file.extend_from_slice(&(body.len() as u32).to_le_bytes());
         file.extend_from_slice(&body);
+    }
+
+    #[test]
+    fn lazy_scan_preserves_order_keys_and_invalid_tail() {
+        let mut bytes = TAG.to_vec();
+        for i in 0..10 {
+            push(&mut bytes, i, Some(&[]));
+        }
+        let end = bytes.len() as u64;
+        push(&mut bytes, 99, Some(&[0xff]));
+        push(&mut bytes, 100, Some(&[]));
+        let full = parse(&bytes).0;
+        let keys: Vec<_> = full.iter().step_by(2).map(Listed::key).collect();
+        let (selected, whole, count) = parse_matching(&bytes, Some(&|k| keys.iter().any(|v| v == k)));
+        assert_eq!((whole, count), (end, 10));
+        assert_eq!(selected.iter().map(Listed::key).collect::<Vec<_>>(), keys);
+        assert!(selected[0].state.as_ref().unwrap().decoded.borrow().upgrade().is_none());
+        assert_eq!(parse_matching(b"invalid", Some(&|_| true)).2, 0);
+    }
+
+    #[test]
+    #[ignore = "Read-only comparison with an operator-supplied local pipeline directory"]
+    fn compare_local_lazy_scan() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RX_SCAN_DIR").unwrap());
+        let bytes = std::fs::read(dir.join(FILE)).unwrap();
+        let drawn = read_keys(&dir.join(DRAWN_FILE));
+        let quads = read_keys(&dir.join(QUADS_FILE));
+        let keep = |k: &str| super::super::make::drawn_history(k, &drawn, &quads).0;
+        let old = || {
+            let (mut all, end) = parse(&bytes);
+            let n = all.len();
+            all.retain(|r| !r.shaders.is_empty() && !matches!(r.shaders.as_slice(), [one] if one.0 == "compute")
+                && keep(&r.key()));
+            (all, end, n)
+        };
+        let new = || parse_matching(&bytes, Some(&keep));
+        let timed = |scan: &dyn Fn() -> (Vec<Listed>, u64, usize)| {
+            let start = std::time::Instant::now();
+            let (all, end, n) = scan();
+            let ms = start.elapsed().as_millis();
+            ((all.iter().map(Listed::key).collect::<Vec<_>>(), end, n), ms)
+        };
+        for i in 0..4 {
+            let ((a, before), (b, after)) = if i % 2 == 0 {
+                (timed(&old), timed(&new))
+            } else {
+                let next = timed(&new);
+                (timed(&old), next)
+            };
+            assert!(!a.0.is_empty());
+            assert_eq!(a.1, b.1);
+            assert_eq!(a.2, b.2);
+            assert_eq!(a.0.len(), b.0.len());
+            assert!(a.0 == b.0);
+            println!("lazy_scan records={} selected={} old_ms={before} new_ms={after}", a.2, a.0.len());
+        }
     }
 
     fn subobject(kind: u32, data: &[u8]) -> Vec<u8> {
@@ -1165,6 +1249,13 @@ mod stream_tests {
 
 /// Every creation the file holds; empty with no cache
 /// folder or no file.
+pub(super) fn drawn_list(keep: impl Fn(&str) -> bool) -> (Vec<Listed>, usize) {
+    let Some(dir) = super::blobs::dir() else { return (Vec::new(), 0) };
+    let bytes = std::fs::read(dir.join(FILE)).unwrap_or_default();
+    let (records, _, count) = parse_matching(&bytes, Some(&keep));
+    (records, count)
+}
+
 pub(crate) fn list() -> Vec<Listed> {
     let Some(dir) = super::blobs::dir() else { return Vec::new() };
     parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0

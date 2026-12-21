@@ -3,6 +3,8 @@
 mod bindings;
 mod config;
 mod cpu;
+#[cfg(windows)]
+mod dll_search;
 mod hardware;
 mod mods;
 mod pcsetup;
@@ -631,7 +633,165 @@ fn webview_guidance_only_appears_when_runtime_detection_fails() {
     assert!(!other.contains("WebView2"));
 }
 
+#[cfg(windows)]
+mod maximized_frame {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect},
+        UI::{
+            Shell::{
+                ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAR,
+                ABM_GETAUTOHIDEBAREX, APPBARDATA, DefSubclassProc, RemoveWindowSubclass,
+                SHAppBarMessage, SetWindowSubclass,
+            },
+            WindowsAndMessaging::*,
+        },
+    };
+
+    const SUBCLASS_ID: usize = 0x564F_444B;
+
+    // Without WS_CAPTION, Windows maximizes borderless windows over the taskbar (#4972).
+    // Fit maximized bounds to the monitor work area, leaving 1 px for any auto-hide edge.
+    fn maximized_bounds(work: RECT, monitor: RECT, autohide: [bool; 4]) -> RECT {
+        let [left, top, right, bottom] = autohide.map(i32::from);
+        RECT {
+            left: work.left + if work.left == monitor.left { left } else { 0 },
+            top: work.top + if work.top == monitor.top { top } else { 0 },
+            right: work.right - if work.right == monitor.right { right } else { 0 },
+            bottom: work.bottom - if work.bottom == monitor.bottom { bottom } else { 0 },
+        }
+    }
+
+    fn autohide_edges(monitor: RECT) -> [bool; 4] {
+        [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM].map(|edge| {
+            [ABM_GETAUTOHIDEBAREX, ABM_GETAUTOHIDEBAR]
+                .into_iter()
+                .any(|message| {
+                    let mut data = APPBARDATA {
+                        cbSize: size_of::<APPBARDATA>() as u32,
+                        uEdge: edge,
+                        rc: monitor,
+                        ..Default::default()
+                    };
+                    // SAFETY: valid sized APPBARDATA for the duration of the call.
+                    unsafe { SHAppBarMessage(message, &mut data) != 0 }
+                })
+        })
+    }
+
+    fn maximized_rect(proposed: RECT) -> Option<RECT> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: plain Win32 monitor query with a valid writable MONITORINFO.
+        unsafe {
+            GetMonitorInfoW(MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST), &mut info)
+                .as_bool()
+        }
+        .then(|| maximized_bounds(info.rcWork, info.rcMonitor, autohide_edges(info.rcMonitor)))
+    }
+
+    fn fit_maximized(pos: &mut WINDOWPOS) {
+        let proposed = RECT {
+            left: pos.x,
+            top: pos.y,
+            right: pos.x + pos.cx,
+            bottom: pos.y + pos.cy,
+        };
+        if let Some(r) = maximized_rect(proposed) {
+            (pos.x, pos.y, pos.cx, pos.cy) = (r.left, r.top, r.right - r.left, r.bottom - r.top);
+        }
+    }
+
+    fn refit_maximized(hwnd: HWND) {
+        let mut current = RECT::default();
+        // SAFETY: plain window queries on our own subclassed HWND.
+        unsafe {
+            if !IsZoomed(hwnd).as_bool() || GetWindowRect(hwnd, &mut current).is_err() {
+                return;
+            }
+            if let Some(r) = maximized_rect(current).filter(|r| *r != current) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+
+    unsafe extern "system" fn proc(
+        hwnd: HWND,
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        // SAFETY: Windows passes a writable WINDOWPOS for WM_WINDOWPOSCHANGING.
+        unsafe {
+            if msg == WM_WINDOWPOSCHANGING && l.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let pos = &mut *(l.0 as *mut WINDOWPOS);
+                if pos.flags.0 & (SWP_NOMOVE.0 | SWP_NOSIZE.0) == 0 {
+                    fit_maximized(pos);
+                }
+            } else if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(proc), id);
+            } else if (msg == WM_SETTINGCHANGE && w.0 as u32 == SPI_SETWORKAREA.0)
+                || msg == WM_DISPLAYCHANGE
+            {
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                refit_maximized(hwnd);
+                return result;
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
+    }
+
+    pub(super) fn install(hwnd: HWND) {
+        // SAFETY: installs subclass on our newly created Tauri window; removed on WM_NCDESTROY.
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(proc), SUBCLASS_ID, 0);
+        }
+    }
+
+    #[test]
+    fn maximized_bounds_respect_taskbar_and_auto_hide_edges() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let monitor = rect(-1920, 0, 0, 1080);
+        let docked = rect(-1920, 0, 0, 1032);
+        assert_eq!(maximized_bounds(docked, monitor, [false; 4]), docked);
+        let left = rect(-1872, 0, 0, 1080);
+        assert_eq!(maximized_bounds(left, monitor, [false; 4]), left);
+        assert_eq!(
+            maximized_bounds(monitor, monitor, [false, false, false, true]),
+            rect(-1920, 0, 0, 1079)
+        );
+        assert_eq!(
+            maximized_bounds(monitor, monitor, [true, true, false, false]),
+            rect(-1919, 1, 0, 1080)
+        );
+        assert_eq!(
+            maximized_bounds(docked, monitor, [false, false, false, true]),
+            docked
+        );
+    }
+}
+
 fn main() {
+    // Before any DLL load: never pick up game mod proxies beside the launcher.
+    #[cfg(windows)]
+    dll_search::restrict();
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -647,8 +807,13 @@ fn main() {
                 .data_directory(webview_data)
                 .build();
             #[cfg(windows)]
-            if let Err(error) = &result {
-                show_window_error(error);
+            match &result {
+                Ok(win) => {
+                    if let Ok(hwnd) = win.hwnd() {
+                        maximized_frame::install(windows::Win32::Foundation::HWND(hwnd.0));
+                    }
+                }
+                Err(error) => show_window_error(error),
             }
             result?;
             Ok(())

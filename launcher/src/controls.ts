@@ -387,14 +387,21 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'lowspecShadowMesh',
-    label: 'Shadow mesh culling',
-    description: 'Skips emulated mesh shaders on distant shadow cascades for higher FPS.',
+    label: 'Shadow reach',
+    description: 'Controls how far emulated shadow meshes render. Extended (0+1+2) pushes pop-in farther at minimal FPS cost; Balanced (0+1) maximizes FPS.',
     control: 'select',
     choices: [
-      ['off', 'Off'],
-      ['far', 'Far cascades (Recommended)'],
-      ['all', 'All shadow cascades'],
+      ['off', 'Full (All cascades)'],
+      ['extended', 'Extended · 0+1+2 (Recommended)'],
+      ['far', 'Balanced · 0+1 (Max FPS)'],
+      ['all', 'Minimal (No shadow meshes)'],
     ],
+  },
+  {
+    key: 'lowspecFramePacing',
+    label: 'Smooth frame pacing',
+    description: 'Adaptive flip pacing (#2566) for steadier frame intervals when FPS is below the cap.',
+    control: 'toggle',
   },
   {
     key: 'lowspecAmbientProfile',
@@ -434,7 +441,6 @@ export const launchFields: LaunchFieldMeta[] = [
     description: 'Limits temporary staging memory during streaming (45% recommended for 6 GB).',
     control: 'select',
     choices: [
-      ['35', '35%'],
       ['40', '40%'],
       ['45', '45%'],
       ['55', '55%'],
@@ -574,6 +580,7 @@ export const graphicsTabFields: string[] = [
   'ultrawide',
   'allowTearing',
   'vsync',
+  'lowspecFramePacing',
   'frame_rate',
   'texture_detail',
   'gamma',

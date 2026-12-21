@@ -1,5 +1,14 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Recommended for this PC": "Рекомендация для этого ПК",
+  "{0} CPU threads": "Потоков ЦП: {0}",
+  "Textures": "Текстуры",
+  "Draw distance": "Дальность прорисовки",
+  "Crowd": "Пешеходы",
+  "Traffic": "Трафик",
+  "Applied": "Применено",
+  "Insufficient hardware information for a recommendation.": "Недостаточно данных об оборудовании для рекомендации.",
+  "Restore LowSpec defaults": "Вернуть исходные настройки LowSpec",
   "NoMesh releases": "Выпуски NoMesh",
   "Dittosr": "DittoSR",
   "Mvfg": "MVFG",
@@ -1413,5 +1422,19 @@ export default {
   "Download verified HelixSR 3.4.1 (HLX FSR 4.1.2 Full & Lite) in one click.": "Скачайте проверенный HelixSR 3.4.1 (HLX FSR 4.1.2 Full и Lite) в один клик.",
   "Install HelixSR": "Установить HelixSR",
   "HelixSR 3.4.1 (HLX FSR 4.1.2)": "HelixSR 3.4.1 (HLX FSR 4.1.2)",
-  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0"
+  "AMD FidelityFX 2.4.0": "AMD FidelityFX 2.4.0",
+  "Shadow reach": "Дальность теней",
+  "Controls how far emulated shadow meshes render. Extended (0+1+2) pushes pop-in farther at minimal FPS cost; Balanced (0+1) maximizes FPS.": "Определяет дальность рендера эмулируемых теней. Расширенная (0+1+2) отодвигает подгрузку теней почти без потери FPS; Сбалансированная (0+1) даёт максимум FPS.",
+  "Extended (0+1+2) pushes shadow pop-in farther; Balanced (0+1) maximizes FPS.": "Расширенная (0+1+2) отодвигает появление теней; Сбалансированная (0+1) даёт максимум FPS.",
+  "Full (All cascades)": "Полная (все каскады)",
+  "Extended · 0+1+2 (Recommended)": "Расширенная · 0+1+2 (Рекомендуется)",
+  "Balanced · 0+1 (Max FPS)": "Сбалансированная · 0+1 (Макс. FPS)",
+  "Minimal (No shadow meshes)": "Минимальная (без мешей теней)",
+  "Extended shadows": "Расширенные тени",
+  "Balanced shadows": "Сбалансированные тени",
+  "Full shadows": "Полные тени",
+  "Smooth frame pacing": "Плавный фреймпейсинг",
+  "Adaptive flip pacing (#2566) for steadier frame intervals when FPS is below the cap.": "Адаптивное выравнивание кадров (#2566) для более ровного времени кадра ниже лимита FPS.",
+  "1664×936 · FSR/DLSS Quality · Extended Shadows": "1664×936 · FSR/DLSS Качество · Расширенные тени",
+  "1664×936 · Balanced Scale · Far Shadows": "1664×936 · Баланс · Дальние тени"
 } satisfies Record<string, string>

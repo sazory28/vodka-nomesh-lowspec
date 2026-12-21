@@ -439,7 +439,21 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "VODKA_RX_COPY_CAP_PCT",
     "VODKA_RX_SKIP_DEAD_RT",
     "VODKA_RX_DEDUP_ARGS_BARRIER",
+    "LARP_TEXTURE_ASYNC_UPLOAD",
+    "LARP_CARD_PRELUDE",
+    "LARP_ASYNC_PRELUDE_SPLIT",
+    "LARP_RT_SCOPED_BARRIERS",
+    "LARP_INDIRECT_ADAPTIVE_SPLIT",
+    "LARP_SWAPCHAIN_BUFFERS",
+    "LARP_PRESENT_MAX_INFLIGHT",
+    "LARP_FRAME_PACING",
+    "LARP_DSTORAGE_WORKERS",
 ];
+
+fn default_dstorage_workers() -> &'static str {
+    let threads = std::thread::available_parallelism().map_or(8, usize::from);
+    if threads >= 16 { "3" } else { "2" }
+}
 
 fn is_amd_host() -> bool {
     static AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -755,7 +769,8 @@ fn prepare_command_for_adapter(
         )
         .env(
             "VODKA_RX_COPY_CAP_PCT",
-            launch.lowspec_copy_cap_pct.to_string(),
+            // Legacy profiles allowed 35, which the engine would interpret as 80.
+            launch.lowspec_copy_cap_pct.clamp(40, 80).to_string(),
         )
         .env(
             "VODKA_RX_NO_RT_MINIMAL_BVH",
@@ -771,7 +786,22 @@ fn prepare_command_for_adapter(
         )
         .env("LARP_CARD_HEAP_MB", "32")
         .env("LARP_TEX_BLOCK_MB", "16")
-        .env("LARP_ARENA_KEEP", "64");
+        .env("LARP_ARENA_KEEP", "64")
+        // v1.4.0 validated LowSpec runtime defaults: async texture upload, scoped copy barriers,
+        // adaptive indirect split, native 3 back-buffers without forced 1-in-flight wait, and
+        // CPU-aware DirectStorage workers (2 on <=12T avoids starving thin translators).
+        .env("LARP_TEXTURE_ASYNC_UPLOAD", "1")
+        .env("LARP_CARD_PRELUDE", "0")
+        .env("LARP_ASYNC_PRELUDE_SPLIT", "0")
+        .env("LARP_RT_SCOPED_BARRIERS", "1")
+        .env("LARP_INDIRECT_ADAPTIVE_SPLIT", "1")
+        .env("LARP_SWAPCHAIN_BUFFERS", "3")
+        .env("LARP_PRESENT_MAX_INFLIGHT", "0")
+        .env(
+            "LARP_FRAME_PACING",
+            if launch.lowspec_frame_pacing { "1" } else { "0" },
+        )
+        .env("LARP_DSTORAGE_WORKERS", default_dstorage_workers());
     if launch.lowspec_direct_vram {
         child
             .env("LARP_HEAP_DIRECT", "1")
@@ -784,6 +814,9 @@ fn prepare_command_for_adapter(
             .env("LARP_MESH_SCOPED_BARRIERS", "1");
     }
     match launch.lowspec_shadow_mesh.as_str() {
+        "extended" => {
+            child.env("LARP_SKIP_SHADOW_MESH", "keep=3");
+        }
         "far" => {
             child.env("LARP_SKIP_SHADOW_MESH", "far");
         }
@@ -3227,6 +3260,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut cfg = shader_config(root);
+        cfg.launch.use_mfg_unlocker = true; // Explicit opt-in for the unlocker fixture.
         cfg.launch.prepare_mode = "balanced".into();
         let check = |cfg: &Config, keys: &[&str]| {
             let prep = prepare_command_for_adapter(cfg, root, Kind::Shaders, None).unwrap();
@@ -3292,6 +3326,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut cfg = shader_config(root);
+        cfg.launch.use_mfg_unlocker = true; // Explicit opt-in for the unlocker fixture.
         cfg.launch.prepare_mode = "balanced".into();
         cfg.launch.disable_native_mods = true;
         cfg.launch.mfg_unlocker = root.join("missing.dll");
@@ -3485,7 +3520,8 @@ mod tests {
         fs::write(&mfg, b"dll").unwrap();
 
         let mut launch = config::LaunchOptions::default();
-        assert!(launch.use_mfg_unlocker);
+        assert!(!launch.use_mfg_unlocker);
+        launch.use_mfg_unlocker = true;
         assert_eq!(
             resolve_mfg_unlocker(&root, &game, &launch, false).unwrap(),
             None
@@ -3735,6 +3771,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
         let config = Config {
+            launch: config::LaunchOptions { use_mfg_unlocker: true, ..Default::default() },
             paths: config::Paths {
                 game_dir: game,
                 larp_exe: root.join("vodka.exe"),
@@ -3787,6 +3824,22 @@ mod tests {
     }
 
     #[test]
+    fn lowspec_legacy_copy_cap_is_bounded_without_rewriting_the_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut cfg = shader_config(root);
+        for (requested, effective) in [(35, "40"), (45, "45"), (85, "80")] {
+            cfg.launch.lowspec_copy_cap_pct = requested;
+            cfg.launch.stream_budget = Some(3000);
+            let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+            assert_eq!(child_env(&child, "VODKA_RX_COPY_CAP_PCT"), Some(std::ffi::OsStr::new(effective)));
+            assert_eq!(cfg.launch.lowspec_copy_cap_pct, requested);
+            let args: Vec<_> = child.get_args().map(|s| s.to_string_lossy()).collect();
+            assert!(args.windows(2).any(|pair| pair == ["--stream-budget", "3000"]));
+        }
+    }
+
+    #[test]
     fn lowspec_defaults_emit_engine_env_and_honor_async_compute() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3799,13 +3852,20 @@ mod tests {
         assert_eq!(child_env(&child, "VODKA_RX_MESH_SLOTS"), Some(std::ffi::OsStr::new("16")));
         assert_eq!(child_env(&child, "VODKA_RX_STREAM_LARGE_PCT"), Some(std::ffi::OsStr::new("62")));
         assert_eq!(child_env(&child, "VODKA_RX_COPY_CAP_PCT"), Some(std::ffi::OsStr::new("45")));
-        assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), Some(std::ffi::OsStr::new("far")));
+        assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), Some(std::ffi::OsStr::new("keep=3")));
         assert_eq!(child_env(&child, "LARP_AMBIENT_PROBE_GRID"), Some(std::ffi::OsStr::new("48")));
         assert_eq!(child_env(&child, "LARP_HEAP_DIRECT"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_OBJECT_DIRECT"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_MESH_ROOT_DELTA"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_LAZY_DRAWN_REPLAY"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_PRELOAD_NO_DEPTH"), Some(std::ffi::OsStr::new("drawn")));
+        assert_eq!(child_env(&child, "LARP_TEXTURE_ASYNC_UPLOAD"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(child_env(&child, "LARP_CARD_PRELUDE"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "LARP_RT_SCOPED_BARRIERS"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(child_env(&child, "LARP_INDIRECT_ADAPTIVE_SPLIT"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(child_env(&child, "LARP_SWAPCHAIN_BUFFERS"), Some(std::ffi::OsStr::new("3")));
+        assert_eq!(child_env(&child, "LARP_PRESENT_MAX_INFLIGHT"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "LARP_FRAME_PACING"), Some(std::ffi::OsStr::new("0")));
 
         cfg.launch.async_compute = false;
         cfg.launch.lowspec_skip_dead_rt = false;
@@ -3814,6 +3874,7 @@ mod tests {
         cfg.launch.lowspec_mesh_opt = false;
         cfg.launch.lowspec_shadow_mesh = "off".into();
         cfg.launch.lowspec_ambient_profile = "stock".into();
+        cfg.launch.lowspec_frame_pacing = true;
         let child = prepare_command(&cfg, root, Kind::Play).unwrap();
         assert_eq!(child_env(&child, "LARP_ASYNC_COMPUTE"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "LARP_SUBRENDER_WORKERS"), Some(std::ffi::OsStr::new("8")));
@@ -3823,6 +3884,11 @@ mod tests {
         assert_eq!(child_env(&child, "LARP_MESH_ROOT_DELTA"), None);
         assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), None);
         assert_eq!(child_env(&child, "LARP_AMBIENT_PROBE_GRID"), None);
+        assert_eq!(child_env(&child, "LARP_FRAME_PACING"), Some(std::ffi::OsStr::new("1")));
+
+        cfg.launch.lowspec_shadow_mesh = "far".into();
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), Some(std::ffi::OsStr::new("far")));
     }
 
     #[test]

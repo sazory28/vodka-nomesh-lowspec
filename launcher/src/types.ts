@@ -76,12 +76,13 @@ export interface LaunchOptions {
   lowspecMeshOpt: boolean
   lowspecAliasTiled: boolean
   lowspecMinimalBvh: boolean
-  lowspecShadowMesh: 'off' | 'far' | 'all'
+  lowspecShadowMesh: 'off' | 'extended' | 'far' | 'all'
   lowspecAmbientProfile: 'stock' | 'balanced' | 'performance'
   lowspecMeshSlots: number
   lowspecStreamLargePct: number
   lowspecCopyCapPct: number
   lowspecFsrVariant: 'standard' | 'hlx-full' | 'hlx-lite'
+  lowspecFramePacing: boolean
 }
 
 export interface Theme {
@@ -140,11 +141,18 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vendorId: number | null
+  deviceId?: number | null
   vramBytes: number | null
+  vramBudgetBytes?: number | null
+  uma?: boolean | null
+  meshShaders?: boolean | null
+  rayTracing?: boolean | null
   driver?: string
   driverVersion?: string
   additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
+  physicalCores?: number | null
   logicalCores: number
+  ramBytes?: number | null
   os: string
 }
 

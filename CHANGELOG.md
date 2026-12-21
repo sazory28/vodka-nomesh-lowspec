@@ -1,5 +1,26 @@
 # Changelog
 
+## LowSpec 1.4.0 - Smart Launcher, fast VRAM texture recovery (#3040), Extended Shadows (0+1+2), Hair/Local-Shadow fixes (#4932/#4057) & 16 GPU shaders (0 % shader cache rebuild)
+
+> **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`–`v1.3.0`). Existing users keep their warm `VSH2` shader cache without re-running `Prepare Shaders`.
+
+### VRAM Streaming, Visual Quality & GPU Performance (RX 5600 XT 6 GB verified)
+- **Fast VRAM pressure recovery & sharp near vehicles/peds (`#3040` + `--stream-budget 3000` + `LARP_TEXTURE_ASYNC_UPLOAD=1`)**: prevents 6 GB GPUs from staying stuck at pressure level 3–4 during fast driving. On RX 5600 XT 6 GB, texture pressure now peaks at **level 2** and recovers back to **level 0**, cutting VRAM relocation `no_room` misses by **77–97 %** (`8,671 → 230–1,961`) so nearby cars and pedestrians stay sharp when accelerating.
+- **Extended Shadows (`keep=3`, cascades `0+1+2`)**: pushes shadow pop-in significantly farther at an average cost of only **~0.4 FPS** vs `far` (`0+1`), selectable directly in the launcher (**Extended `0+1+2`**, **Balanced `0+1`**, **Full**, or **Minimal**).
+- **16 new optimized GPU shaders (Tanda 3A, 1M + `heap-2097152`, universal AMD RDNA1+ & NVIDIA Pascal+ compatible — zero `float16_t`)**: `CS_Gather_Classified_17 / _1 / _16 / _0` (**2.2×** faster) and `CS_MatMul*` (**4.4×–17.3×** faster), expanding the verified pack to **`308` files / `238` DXIL containers**.
+- **Hair grey-flash fix at 30 FPS (`#4932` + `2d2073ba`)**: snapshots hair color table uploads at recording time (both full and thin command lists) to eliminate grey hair flashing at 30 FPS.
+- **Local shadow normalization fix (`#4057`)**: divides the 9-tap local shadow kernels (`b1eb5db361c10621`, `c07823591d4c66c0`) properly by `9.0` to fix overly dark local shadows while preserving full AMD RDNA1 + NVIDIA Pascal compatibility.
+- **Native triple buffering & Smooth Frame Pacing (`f189c663`, `#2566` + `a5b88ddb`)**: 3 native swapchain back buffers (`LARP_SWAPCHAIN_BUFFERS=3`) tuned with `LARP_PRESENT_MAX_INFLIGHT=0` to avoid forced 1-in-flight stalls on 6 GB GPUs, plus opt-in **Smooth Frame Pacing** (`LARP_FRAME_PACING=1`) exposed in the launcher.
+- **Engine stability, startup & controls**:
+  - Early priority for the 3 startup `BakeLUT`/`LUT3D` compute pipelines, `LARP_RT_SCOPED_BARRIERS=1`, `LARP_INDIRECT_ADAPTIVE_SPLIT=1`, dynamic render batch pool expansion (`#4882`/`#1428`), `PipelineFlags`, off-lock GPU hold drops, `Scan1` fast camera-turn lighting stability, memory/UMA fixes (`#4696`, `#3461`, `#4803`), and automatic save recovery (`00000000 → 7952987A` + zero-SCID remap, `14ba9713` + `76573e18`).
+  - Optional slow-walk key (`#3862`: `Walk = LAlt` / `WalkScale = 0.3` in `bindings.ini`).
+  - Fat LTO `vodka.exe` (`VODKA-BUILD-ID:lowspec-1.4.0;`).
+
+### Smart Launcher `v1.4.0` (`vodka-launcher.exe`)
+- **Real D3D12/DXGI hardware detection (`hardware.rs` + `recommend.ts`)**: detects GPU vendor/architecture, real DXGI VRAM budget, UMA/APU systems, hardware **Mesh Shaders** and **Ray Tracing** support, physical vs logical CPU cores, and system RAM to tailor recommendations cleanly across 4 GB, 6 GB, 8 GB, 12+ GB, AMD RDNA 1–4, NVIDIA GTX/RTX, Intel Arc, and handheld APUs.
+- **Unified "Recommended for this PC" & "Reset recommended"**: resetting now restores the exact hardware-matched profile (on 6 GB AMD/GTX GPUs with verified HelixSR, restores **`HLX FSR 4 Full`**, **Extended Shadows `0+1+2`**, `1664×936`, `−1` textures, `75%/65%/65%`, `--stream-budget 3000`).
+- **New controls & fixes (all 12 languages)**: **Shadow reach** selector, **Smooth frame pacing** toggle, maximized borderless window taskbar clamp (`#4972`), automatic repair of invalid saved settings instead of blocking saves/Play (`#4893`), DLL proxy isolation (`dll_search.rs`), and updated manifest (`308` shader files / `238` DXIL).
+
 ## LowSpec 1.3.0 - Window white-character GI fix, 7 optimized GPU shaders & Fat LTO (+2.3 to +3.1 FPS, 0 % shader cache rebuild)
 
 > **Shader cache impact**: **0 % invalidation** (`crates/larp-shader` is 100 % unchanged from `v1.0.0`/`v1.1.0`/`v1.2.0`). Existing users keep their warm `VSH2` shader cache without re-running `Prepare Shaders`.

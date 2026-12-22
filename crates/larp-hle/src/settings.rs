@@ -34,7 +34,7 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Tar
 
 pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RIGHT, TOGGLE, UP, input,
     input_with_keys,
 };
 
@@ -267,8 +267,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
-        Target::HdrPaperWhite => text.trim().parse::<f64>().ok().filter(|v| (80.0..=500.0).contains(v)),
-        Target::HdrPeakNits => text.trim().parse::<f64>().ok().filter(|v| (200.0..=10000.0).contains(v)),
+        Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
+        Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
         Target::Fov(_) => text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (30.0..=160.0).contains(v)),
 
         Target::FirstPersonFov
@@ -464,6 +464,7 @@ pub fn prepare_screen_effects(path: &Path) {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
+    menu::speak();
     let text = match read_settings(&path) {
         Ok(Some(text)) => text,
         Ok(None) => {
@@ -1570,40 +1571,25 @@ mod tests {
         let text = "[picture]\nfirst_person_fov = 91\npanel_scale = 75%\n";
         fs::write(&path, text).unwrap();
         load(path.clone());
-        let press = |action| {
-            assert!(input(action, true));
-            input(0, false);
-        };
-        let row = SETTINGS.iter()
-            .filter(|s| s.page == larp_game::settings::Page::Picture && !s.at_launch() && !s.ini_only())
-            .position(|s| s.target == Target::PanelScale)
-            .unwrap();
-        press(TOGGLE);
-        for _ in 0..row {
-            press(DOWN);
-        }
+        let pick = |text: &str| menu::pick(state().as_mut().unwrap(), "panel_scale", text);
         if case == "50" {
-            // An invalid override leaves the saved choice editable.
+            // An invalid override leaves the saved choice editable. The
+            // default is saved as such, so a later version's is followed.
             assert_eq!(panel_scale(), 75);
-            for (label, percent) in [
-                ("100%", 100), ("125%", 125), ("150%", 150), ("200%", 200), ("default", 100), ("75%", 75),
+            for (label, saved, percent) in [
+                ("100%", "default", 100), ("125%", "125%", 125), ("150%", "150%", 150), ("200%", "200%", 200), ("75%", "75%", 75),
             ] {
-                press(CONFIRM);
-                press(RIGHT);
-                press(CONFIRM);
+                pick(label);
                 assert_eq!(panel_scale(), percent);
-                assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("75%", label));
+                assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("75%", saved));
                 assert!(!QUEUED.load(Ordering::Acquire));
             }
         } else {
             assert_eq!(panel_scale(), 124);
-            press(CONFIRM);
-            press(RIGHT);
-            press(CONFIRM);
+            pick("150%");
             assert_eq!(panel_scale(), 124);
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
-        press(TOGGLE);
         assert_eq!(first_person_fov(), Some(91.0));
         fs::remove_file(path).unwrap();
     }
@@ -1736,12 +1722,14 @@ mod tests {
     }
 
     #[test]
-    fn the_effect_rows_and_motion_blur_have_no_variable() {
-        for key in ["vignette", "film_grain", "lens_flares", "motion_blur"] {
-            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
-            assert_eq!(def.env, None, "{key}");
-            assert!(env(def).is_none(), "{key}");
-        }
+    fn motion_blur_has_no_variable_and_the_vignette_takes_a_switch() {
+        let def = SETTINGS.iter().find(|s| s.key == "motion_blur").unwrap();
+        assert_eq!(def.env, None);
+        assert!(env(def).is_none());
+        const VAR: &str = "LARP_TEST_VIGNETTE";
+        assert_eq!(from_env("vignette", VAR, "0"), Some(0.0));
+        assert_eq!(from_env("vignette", VAR, " On "), Some(1.0));
+        assert_eq!(from_env("vignette", VAR, "2"), None);
     }
 
     #[test]
@@ -1788,7 +1776,7 @@ mod tests {
     fn the_effect_and_hdr_rows_are_at_default_in_a_new_settings_file() {
         // Nothing is asked of the title or the layer until a player says so.
         let file = file::File::parse(&file::default_text());
-        for key in ["vignette", "film_grain", "lens_flares", "motion_blur", "hdr", "hdr_paper_white", "hdr_peak_nits"] {
+        for key in ["vignette", "aim_vignette", "dark_edges", "heat_haze", "motion_blur", "hdr", "hdr_paper_white", "hdr_peak_nits"] {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
             assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
@@ -1865,26 +1853,14 @@ mod tests {
         });
         ours(def.target, Some(0.0));
 
-        let press = |action| {
-            assert!(input(action, true));
-            input(0, false);
-        };
-        press(TOGGLE);
-        press(CONFIRM);
-        press(RIGHT);
-        press(CONFIRM);
-        assert!(larp_gpu::rr::asked());
-        assert_eq!(state().as_ref().unwrap().opts[0].running, on);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = on"));
+        // Off is the default, which is saved as such.
+        for (text, saved, value) in [("on", "on", on), ("off", "default", None)] {
+            menu::pick(state().as_mut().unwrap(), def.key, text);
+            assert_eq!(larp_gpu::rr::asked(), text == "on");
+            assert_eq!(state().as_ref().unwrap().opts[0].running, value);
+            assert!(std::fs::read_to_string(&path).unwrap().contains(&format!("ray_reconstruction = {saved}")));
+        }
 
-        press(CONFIRM);
-        press(LEFT);
-        press(CONFIRM);
-        assert!(!larp_gpu::rr::asked());
-        assert_eq!(state().as_ref().unwrap().opts[0].running, off);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));
-
-        press(TOGGLE);
         *state() = None;
         larp_gpu::rr::ask(None);
         std::fs::remove_file(path).unwrap();

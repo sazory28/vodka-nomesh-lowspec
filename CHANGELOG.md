@@ -1,5 +1,23 @@
 # Changelog
 
+## LowSpec 1.6.0 - Steadier light, FSR shimmer and striped window fixes, new F9/F10 panels & updates from the launcher
+
+> **Shader cache impact**: the shader translator changed (`crates/larp-shader`), so shaders are prepared again **once**. The launcher starts it by itself after the update.
+
+### Engine
+- **FSR shimmer (`fsr/history.rs`)**: the frame number is read by another thread, and a difference of 2 was taken for a missed frame, which threw the history away. Up to 8 are now accepted. XeSS uses the same code.
+- **Steadier light without ray tracing (`ambient.rs`)**: `LARP_AMBIENT_SKY` keeps the light of the sky last seen outdoors, and `LARP_AMBIENT_ROOM` keeps the light of the room indoors. Both are on by default when ray tracing is off; `0` turns them off.
+- **Striped windows on AMD (`larp-shader/src/emit/lower.rs`)**: the lane number of pixel programs made for waves of 32 stays within 0-31 on hosts that run waves of 64. Checked on an RX 5600 XT.
+- **Quick preparation**: a built-in list of commonly used pipelines (identifiers only) and the compute programs are prepared at the menu and loading screen instead of during play.
+- **Complete preparation (optional, `pipeline/make/full_prep.rs`)**: prepares every pipeline once and continues where it stopped if interrupted. A new graphics driver or shader translator repeats part of it.
+- **F10 settings and F9 performance panels** redrawn, in 13 languages, with a notice of both keys on entering the game.
+
+### Launcher
+- **Update from the launcher**: checks this repository's releases, shows what is new, verifies the SHA-256 and the version, installs and restarts. A failed install restores the previous files. `data`, `cache`, `mods` and settings are not touched. Versions up to `v1.5.0` must be updated by hand one last time.
+- **Shaders prepare themselves after an update**, only when the translator changed. It can be cancelled.
+- **Quick or complete preparation** can be chosen, and a box lists the keys used inside the game.
+- **Full shadows** now include the farthest cascade, which `keep=3` left out.
+
 ## LowSpec 1.5.0 - Geometry batching for GPUs without mesh shaders, branch flicker fix, 7 GPU shaders & simpler launcher
 
 > **Shader cache impact**: **0 % `VSH2` invalidation** (`crates/larp-shader` is unchanged from `v1.4.1`). The first start can still build some graphics pipelines in the menu.

@@ -389,6 +389,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
+    "LARP_OVERLAY_LANG",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
@@ -422,6 +423,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MESH_EMU_INDEXED",
     "LARP_LAZY_DRAWN_REPLAY",
     "LARP_LAZY_COMPUTE",
+    "VODKA_RX_WARM_COMPUTE",
+    "VODKA_RX_PREPARE_ALL",
+    "VODKA_RX_PREPARE_KEY",
     "LARP_PRELOAD_NO_DEPTH",
     "LARP_CARD_HEAP_MB",
     "LARP_TEX_BLOCK_MB",
@@ -523,6 +527,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     prepare_command_for_adapter(config, root, kind, std::env::var_os("LARP_WARP").as_deref())
 }
 
+/// The folder of replaced shaders a launch uses: the chosen one, or the one
+/// beside vodka.exe (the sources' own in a development tree).
+pub(crate) fn shader_replace_dir(paths: &config::Paths, root: &Path) -> Option<std::path::PathBuf> {
+    if !paths.shader_replace.as_os_str().is_empty() {
+        return paths.shader_replace.is_dir().then(|| paths.shader_replace.clone());
+    }
+    let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    [root.join("shader-replace"), source_shaders].into_iter().find(|path| path.is_dir())
+}
+
 fn prepare_command_for_adapter(
     config: &Config,
     root: &Path,
@@ -566,27 +580,20 @@ fn prepare_command_for_adapter(
     child
         .env("LARP_GAME_DIR", &paths.game_dir)
         .env("LARP_CACHE_DIR", &paths.cache_dir);
-    let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-    let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
-        if !paths.shader_replace.is_dir() {
-            anyhow::bail!(
-                "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
-                paths.shader_replace.display()
-            );
-        }
-        Some(paths.shader_replace.clone())
-    } else {
-        [root.join("shader-replace"), source_shaders]
-            .into_iter()
-            .find(|path| path.is_dir())
-    };
+    if !paths.shader_replace.as_os_str().is_empty() && !paths.shader_replace.is_dir() {
+        anyhow::bail!(
+            "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
+            paths.shader_replace.display()
+        );
+    }
+    let shader_replace = shader_replace_dir(paths, root);
     let Some(dir) = shader_replace else {
         anyhow::bail!(
             "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
-    child.env("LARP_SHADER_REPLACE", dir);
+    child.env("LARP_SHADER_REPLACE", &dir);
     let launch = &config.launch;
     // Apply fast AMD FP shader math before Kind::Shaders returns so Prepare Shaders
     // builds the exact same shader_opt cache fingerprint that Play uses.
@@ -645,6 +652,10 @@ fn prepare_command_for_adapter(
             child.env("LARP_MNK_BINDINGS", bindings);
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+        // On "auto" the menu asks Windows for its language, as the launcher does.
+        if config.language != "auto" {
+            child.env("LARP_OVERLAY_LANG", &config.language);
+        }
     }
 
     // Balanced looks up Play's warm manifest before checking previously drawn shaders.
@@ -771,22 +782,35 @@ fn prepare_command_for_adapter(
                 launch.subrender_workers.to_string(),
             );
     }
+    // The complete loading makes and drops each pipeline on top of the lazy mode:
+    // keeping them all in memory is what it is there to avoid.
+    let complete_load = launch.pipeline_load == "complete";
+    let lazy = launch.lazy_pipelines || complete_load;
     child
         .env(
             "LARP_LAZY_PIPELINES",
-            if launch.lazy_pipelines { "1" } else { "0" },
+            if lazy { "1" } else { "0" },
         )
         .env(
             "LARP_PERF_OVERLAY",
             if launch.perf_overlay { "1" } else { "0" },
         );
-    if launch.lazy_pipelines {
+    if lazy {
         child
             .env("LARP_LAZY_DRAWN_REPLAY", "1")
             .env("LARP_LAZY_COMPUTE", "1")
+            // What that leaves out is compiled at the menu and the loading
+            // screen, not with a frame waiting for it.
+            .env("VODKA_RX_WARM_COMPUTE", "1")
             .env("LARP_PRELOAD_NO_DEPTH", "drawn");
     }
-    if launch.hide_pipeline_banner {
+    if complete_load {
+        child
+            .env("VODKA_RX_PREPARE_ALL", "1")
+            .env("VODKA_RX_PREPARE_KEY", crate::pcsetup::complete_load_key(Some(&dir)));
+    }
+    // Minutes of loading with nothing on screen look like a hang.
+    if launch.hide_pipeline_banner && !complete_load {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
     if !launch.game_language.is_empty() && launch.game_language != "auto" {
@@ -870,7 +894,8 @@ fn prepare_command_for_adapter(
     }
     match launch.lowspec_shadow_mesh.as_str() {
         "extended" => {
-            child.env("LARP_SKIP_SHADOW_MESH", "keep=3");
+            // Every cascade. "keep=3" leaves out the farthest one.
+            child.env("LARP_SKIP_SHADOW_MESH", "0");
         }
         "far" => {
             child.env("LARP_SKIP_SHADOW_MESH", "far");
@@ -1542,7 +1567,15 @@ impl Runner {
                         }
                         "Shader preparation incomplete".into()
                     }
-                    Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if report.exit.success() => {
+                        if kind == Kind::Shaders
+                            && let Err(error) =
+                                crate::pcsetup::mark_shaders_prepared(&config.paths.cache_dir)
+                        {
+                            output.note(format!("Could not note the prepared shaders: {error}"));
+                        }
+                        format!("{} finished", kind.label())
+                    }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
                     }
@@ -3972,13 +4005,14 @@ mod tests {
         assert_eq!(child_env(&child, "VODKA_RX_MESH_SLOTS"), Some(std::ffi::OsStr::new("16")));
         assert_eq!(child_env(&child, "VODKA_RX_STREAM_LARGE_PCT"), Some(std::ffi::OsStr::new("62")));
         assert_eq!(child_env(&child, "VODKA_RX_COPY_CAP_PCT"), Some(std::ffi::OsStr::new("45")));
-        assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), Some(std::ffi::OsStr::new("keep=3")));
+        assert_eq!(child_env(&child, "LARP_SKIP_SHADOW_MESH"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "LARP_AMBIENT_PROBE_GRID"), Some(std::ffi::OsStr::new("48")));
         assert_eq!(child_env(&child, "LARP_HEAP_DIRECT"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_OBJECT_DIRECT"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_MESH_ROOT_DELTA"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_LAZY_DRAWN_REPLAY"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_PRELOAD_NO_DEPTH"), Some(std::ffi::OsStr::new("drawn")));
+        assert_eq!(child_env(&child, "VODKA_RX_WARM_COMPUTE"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_TEXTURE_ASYNC_UPLOAD"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_CARD_PRELUDE"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "LARP_RT_SCOPED_BARRIERS"), Some(std::ffi::OsStr::new("1")));
@@ -3989,6 +4023,20 @@ mod tests {
 
         cfg.launch.async_compute = false;
         cfg.launch.lowspec_skip_dead_rt = false;
+        assert_eq!(child_env(&child, "VODKA_RX_PREPARE_ALL"), None);
+        cfg.launch.pipeline_load = "complete".into();
+        cfg.launch.hide_pipeline_banner = true;
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "VODKA_RX_PREPARE_ALL"), Some(std::ffi::OsStr::new("1")));
+        assert!(child_env(&child, "VODKA_RX_PREPARE_KEY").is_some());
+        assert_eq!(child_env(&child, "VODKA_RX_WARM_COMPUTE"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(child_env(&child, "LARP_HIDE_PIPELINE_BANNER"), None);
+        cfg.launch.lazy_pipelines = false;
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_LAZY_PIPELINES"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(child_env(&child, "LARP_LAZY_COMPUTE"), Some(std::ffi::OsStr::new("1")));
+        cfg.launch.pipeline_load = "quick".into();
+        cfg.language = "es".into();
         cfg.launch.lowspec_dedup_args_barrier = false;
         cfg.launch.lowspec_direct_vram = false;
         cfg.launch.lowspec_mesh_opt = false;
@@ -3998,6 +4046,8 @@ mod tests {
         let child = prepare_command(&cfg, root, Kind::Play).unwrap();
         assert_eq!(child_env(&child, "LARP_ASYNC_COMPUTE"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "LARP_SUBRENDER_WORKERS"), Some(std::ffi::OsStr::new("8")));
+        assert_eq!(child_env(&child, "VODKA_RX_WARM_COMPUTE"), None);
+        assert_eq!(child_env(&child, "LARP_OVERLAY_LANG"), Some(std::ffi::OsStr::new("es")));
         assert_eq!(child_env(&child, "VODKA_RX_SKIP_DEAD_RT"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "VODKA_RX_DEDUP_ARGS_BARRIER"), Some(std::ffi::OsStr::new("0")));
         assert_eq!(child_env(&child, "LARP_HEAP_DIRECT"), None);

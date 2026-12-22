@@ -93,6 +93,8 @@ pub struct LaunchOptions {
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
+    /// What the game's loading screen prepares: `quick` or `complete`.
+    pub pipeline_load: String,
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
@@ -151,6 +153,7 @@ impl Default for LaunchOptions {
             subrender_workers: 8,
             lazy_pipelines: true,
             prepare_mode: "fast".into(),
+            pipeline_load: "quick".into(),
             perf_overlay: true,
             hide_pipeline_banner: false,
             auto_minimize: true,
@@ -379,6 +382,10 @@ impl Config {
                     config.launch.prepare_mode = defaults.prepare_mode;
                     dirty = true;
                 }
+                if !matches!(config.launch.pipeline_load.as_str(), "quick" | "complete") {
+                    config.launch.pipeline_load = defaults.pipeline_load;
+                    dirty = true;
+                }
                 if !matches!(
                     config.launch.lowspec_shadow_mesh.as_str(),
                     "off" | "extended" | "far" | "all"
@@ -511,6 +518,10 @@ impl Config {
         ensure!(
             matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
             "Choose a supported shader preparation mode"
+        );
+        ensure!(
+            matches!(options.pipeline_load.as_str(), "quick" | "complete"),
+            "Choose a supported game loading mode"
         );
         ensure!(
             (5..=8).contains(&options.subrender_workers),
@@ -952,7 +963,7 @@ mod tests {
         let path = dir.path().join("launcher-config.json");
         fs::write(
             &path,
-            r##"{"language":"obsolete","launch":{"console":"series-z","resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":1e39,"streamBudget":0,"cardBudget":0,"dstorageCacheGb":18446744073709551615,"lowspecShadowMesh":"bogus","lowspecMeshSlots":99,"lowspecFsrVariant":"invalid"},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz"}}}"##,
+            r##"{"language":"obsolete","launch":{"console":"series-z","resolution":"9999x9999","prepareMode":"weird","pipelineLoad":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":1e39,"streamBudget":0,"cardBudget":0,"dstorageCacheGb":18446744073709551615,"lowspecShadowMesh":"bogus","lowspecMeshSlots":99,"lowspecFsrVariant":"invalid"},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz"}}}"##,
         )
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
@@ -961,6 +972,7 @@ mod tests {
         assert_eq!(loaded.launch.console, "series-s");
         assert_eq!(loaded.launch.resolution, DEFAULT);
         assert_eq!(loaded.launch.prepare_mode, "fast");
+        assert_eq!(loaded.launch.pipeline_load, "quick");
         assert_eq!(loaded.launch.dlss_preset, DEFAULT);
         assert_eq!(loaded.launch.dlss_int8, "off");
         assert_eq!(loaded.launch.mip_bias, None);

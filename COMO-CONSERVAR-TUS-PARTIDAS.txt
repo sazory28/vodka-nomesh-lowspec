@@ -37,6 +37,8 @@ A MANO
 SI ACTUALIZAS ENCIMA DE TU CARPETA DE SIEMPRE
 ---------------------------------------------
 No tienes que hacer nada: el ZIP no trae carpeta "data" y no toca la tuya.
+Desde la v1.6.0 el launcher tambien se actualiza con un boton, en la misma
+carpeta, y conserva tus partidas.
 
 
 COPIA DE SEGURIDAD
@@ -82,6 +84,8 @@ BY HAND
 IF YOU UPDATE OVER YOUR USUAL FOLDER
 ------------------------------------
 Nothing to do: the ZIP has no "data" folder and does not touch yours.
+From v1.6.0 on, the launcher also updates with one button, in the same
+folder, and keeps your saves.
 
 
 BACKUP

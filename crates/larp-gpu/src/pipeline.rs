@@ -1532,7 +1532,7 @@ pub fn install_pso_observer(observer: PsoObserver) {
 }
 
 fn pso_observer() -> Option<&'static PsoObserver> {
-    PSO_OBSERVER.get().filter(|_| larp_shader::emit::host_is_amd() && make::lazy_pipelines())
+    PSO_OBSERVER.get().filter(|_| larp_shader::emit::host_is_amd() && make::lazy_configured())
 }
 
 /// Called only after require_gameplay_device selected and published the host.

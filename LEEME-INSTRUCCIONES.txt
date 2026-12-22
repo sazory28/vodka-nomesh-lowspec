@@ -1,5 +1,5 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.5.0
+  VODKA NOMESH LOWSPEC v1.6.0
   Edicion optimizada para tarjetas de 4-8 GB y sin Mesh Shaders
   https://github.com/sazory28/vodka-nomesh-lowspec
   (English instructions below / Instrucciones en ingles mas abajo)
@@ -18,12 +18,14 @@ EMPEZAR A JUGAR
 2. Abre vodka-launcher.exe y elige la carpeta del juego (donde esta
    game_scarlett_master.exe). Los mejores ajustes se eligen solos.
 3. Pulsa "Preparar todo". Descarga los componentes y prepara los shaders.
-   Solo hace falta la primera vez y puede tardar varios minutos.
+   Puede tardar varios minutos.
 4. Pulsa "Jugar".
 
-EL PRIMER ARRANQUE ES MAS LENTO. El juego se queda unos minutos en el
-menu terminando de preparar los graficos. NO se ha colgado: espera a que
-termine antes de cargar tu partida. Las siguientes veces abre mas rapido.
+LA PRIMERA CARGA ES MAS LENTA. El juego termina de preparar los graficos
+en el menu y en la pantalla de carga. NO se ha colgado: dejalo terminar.
+Las siguientes veces abre mas rapido.
+
+TECLAS DENTRO DEL JUEGO: F10 abre los ajustes. F9 muestra el rendimiento.
 
 
 QUE OPCION ELIJO
@@ -37,31 +39,37 @@ QUE OPCION ELIJO
 SI EL JUEGO SE CIERRA O NO ARRANCA: pulsa "Usar ajustes seguros".
 
 
-ACTUALIZAR DESDE UNA VERSION ANTERIOR
--------------------------------------
+ACTUALIZAR
+----------
+DESDE LA v1.6.0: el launcher avisa cuando hay una version nueva. Pulsa
+"Actualizar y reiniciar". Tus partidas y ajustes se conservan.
+
+DESDE LA v1.5.0 O ANTERIOR, A MANO UNA ULTIMA VEZ:
 1. Cierra el juego y el launcher. Copia tu carpeta "data" a otro sitio.
-2. Borra SOLO la carpeta "shader-replace" antigua.
-3. Extrae el ZIP en tu carpeta de siempre y acepta reemplazar.
-4. Abre vodka-launcher.exe. Tus ajustes se conservan; para usar los
-   nuevos pulsa "Recomendado".
+2. En tu carpeta de siempre, borra SOLO "shader-replace".
+3. Extrae ahi el ZIP y acepta reemplazar.
+4. Abre vodka-launcher.exe y deja que prepare los shaders. Esta version
+   los prepara otra vez, UNA SOLA VEZ. Tus ajustes se conservan.
 
 El ZIP no trae ni toca data, cache, mods, launcher-config.json,
-bindings.ini ni los componentes descargados. Tu cache de shaders sigue
-sirviendo.
+bindings.ini ni los componentes descargados.
 
 Si prefieres una carpeta nueva, extrae ahi el ZIP y pulsa "Traer mis
-partidas" en el launcher. Copia tambien tu carpeta "cache" si no quieres
-preparar los shaders otra vez.
+partidas" en el launcher. No borres la antigua hasta ver tus partidas.
 
 
-NOVEDADES DE v1.5.0
+NOVEDADES DE v1.6.0
 -------------------
-- Mas FPS en zonas densas sin bajar la calidad: hasta un 20 %
-  aproximadamente, medido en una RX 5600 XT.
-- Corregidas las ramas que parpadeaban a media distancia.
-- 7 shaders optimizados nuevos.
-- Launcher mas sencillo: ajustes automaticos, todo listo en un paso y
-  busqueda de tus partidas anteriores.
+- Luz mas estable en interiores y exteriores, sin trazado de rayos.
+- Corregido el titileo con FSR.
+- Corregidas las rayas en las ventanas en graficas AMD (comprobado en
+  una RX 5600 XT).
+- Paneles F9 y F10 nuevos, mas claros y en 13 idiomas.
+- Actualizacion desde el launcher con un boton.
+- Los shaders se preparan solos tras actualizar, solo si hace falta.
+- Preparacion rapida o completa al cargar el juego. La completa evita
+  tirones en lugares nuevos; solo la primera vez puede tardar mas de 20
+  minutos, segun tu PC.
 
 Mejora de geometria segun tu tarjeta:
 - RX 5600 XT: probada, se activa sola.
@@ -74,7 +82,7 @@ Mejora de geometria segun tu tarjeta:
 COMPROBAR LA DESCARGA
 ---------------------
 En PowerShell, en la carpeta donde descargaste el ZIP:
-  Get-FileHash vodka-nomesh-lowspec-v1.5.0-win64.zip -Algorithm SHA256
+  Get-FileHash vodka-nomesh-lowspec-v1.6.0-win64.zip -Algorithm SHA256
 Compara el resultado con SHA256SUMS.txt de la pagina del lanzamiento.
 
 Si Windows SmartScreen muestra un aviso, es normal en programas de codigo
@@ -88,7 +96,7 @@ GNU General Public License v3.0 (ver LICENSE y THIRD-PARTY-NOTICES.md).
 
 
 ========================================================================
-  ENGLISH - VODKA NOMESH LOWSPEC v1.5.0
+  ENGLISH - VODKA NOMESH LOWSPEC v1.6.0
 ========================================================================
 
 YOUR SAVES ARE NOT DELETED WHEN YOU CHANGE VERSIONS.
@@ -105,12 +113,14 @@ START PLAYING
 2. Open vodka-launcher.exe and pick the game folder (the one with
    game_scarlett_master.exe). The best settings are chosen for you.
 3. Press "Prepare everything". It downloads the components and prepares
-   the shaders. Only needed the first time; it can take several minutes.
+   the shaders. It can take several minutes.
 4. Press "Play".
 
-THE FIRST START IS SLOWER. The game stays in the menu for a few minutes
-while it finishes preparing graphics. It has NOT frozen: wait for it to
-finish before loading your save. Later starts are faster.
+THE FIRST LOAD IS SLOWER. The game finishes preparing graphics in the menu
+and on the loading screen. It has NOT frozen: let it finish. Later starts
+are faster.
+
+KEYS INSIDE THE GAME: F10 opens the settings. F9 shows performance.
 
 
 WHICH OPTION SHOULD I PICK
@@ -124,30 +134,36 @@ WHICH OPTION SHOULD I PICK
 IF THE GAME CRASHES OR DOES NOT START: press "Use safe settings".
 
 
-UPDATING FROM AN EARLIER VERSION
---------------------------------
+UPDATING
+--------
+FROM v1.6.0 ON: the launcher tells you about a new version. Press "Update
+and restart". Your saves and settings are kept.
+
+FROM v1.5.0 OR EARLIER, BY HAND ONE LAST TIME:
 1. Close the game and the launcher. Copy your "data" folder elsewhere.
-2. Delete ONLY the old "shader-replace" folder.
-3. Extract the ZIP over your usual folder and accept replacing files.
-4. Open vodka-launcher.exe. Your settings are kept; to use the new ones
-   press "Recommended".
+2. In your usual folder, delete ONLY "shader-replace".
+3. Extract the ZIP there and accept replacing files.
+4. Open vodka-launcher.exe and let it prepare the shaders. This version
+   prepares them again, JUST ONCE. Your settings are kept.
 
 The ZIP never contains or touches data, cache, mods, launcher-config.json,
-bindings.ini or downloaded components. Your shader cache still works.
+bindings.ini or downloaded components.
 
 If you prefer a new folder, extract the ZIP there and press "Bring my
-saves" in the launcher. Copy your "cache" folder too if you do not want to
-prepare the shaders again.
+saves" in the launcher. Do not delete the old one until you see them.
 
 
-WHAT IS NEW IN v1.5.0
+WHAT IS NEW IN v1.6.0
 ---------------------
-- More FPS in dense areas at the same quality: up to about 20 %, measured
-  on an RX 5600 XT.
-- Fixed branches flickering at medium distance.
-- 7 new optimized shaders.
-- Simpler launcher: automatic settings, one-step setup and a search for
-  your earlier saves.
+- Steadier light indoors and outdoors, without ray tracing.
+- Fixed shimmering with FSR.
+- Fixed striped windows on AMD cards (checked on an RX 5600 XT).
+- New F9 and F10 panels, clearer and in 13 languages.
+- Update from the launcher with one button.
+- Shaders prepare themselves after an update, only when needed.
+- Quick or complete preparation while the game loads. Complete avoids
+  stutters in new places; only the first time, it can take more than 20
+  minutes, depending on your PC.
 
 Geometry improvement by card:
 - RX 5600 XT: tested, turns on automatically.
@@ -160,7 +176,7 @@ Geometry improvement by card:
 CHECK THE DOWNLOAD
 ------------------
 In PowerShell, in the folder where you downloaded the ZIP:
-  Get-FileHash vodka-nomesh-lowspec-v1.5.0-win64.zip -Algorithm SHA256
+  Get-FileHash vodka-nomesh-lowspec-v1.6.0-win64.zip -Algorithm SHA256
 Compare the result with SHA256SUMS.txt on the release page.
 
 A Windows SmartScreen warning is normal for open-source programs without a

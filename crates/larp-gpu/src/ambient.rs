@@ -339,6 +339,8 @@ fn hold() -> f32 {
     *HOLD.get_or_init(|| {
         let share = match std::env::var("LARP_AMBIENT_HOLD") {
             Ok(v) => v.trim().parse::<f32>().ok().unwrap_or(0.0),
+            // As the light of the sky and the room was settled with.
+            Err(_) if sky_asked() => 0.65,
             Err(_) if !crate::rt::on() => 0.45,
             Err(_) => 0.0,
         };
@@ -529,7 +531,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
-    uint chroma_scrub;
+    uint chroma_scrub; // 1: the scrub; 2: the sky's light (`sky_open`); from bit 8 the room's light (`RoomLight::word`)
     float least;
     uint hybrid;
     uint frame_lo;
@@ -638,11 +640,25 @@ float3 camera_seen(int2 p) {
     return float3(uv.x * camera_tan * camera_aspect * z, -uv.y * camera_tan * z, z);
 }
 
+// The number of the frame is read where a list is recorded, by a thread of the
+// title's beside the one that begins frames: passes of frames in a row read it 0,
+// 1 or 2 apart (the same as in fsr/history.rs). A 2 is no frame left out, and to
+// take it for one threw away the light of the room every few frames, so that it
+// was made again of the view alone. The way moved, the turn and the time passed
+// are looked at besides.
+uint frames_apart(uint lo, uint hi) {
+    bool later = frame_hi > hi || (frame_hi == hi && frame_lo >= lo);
+    uint2 a = later ? uint2(frame_lo, frame_hi) : uint2(lo, hi);
+    uint2 b = later ? uint2(lo, hi) : uint2(frame_lo, frame_hi);
+    return a.y - b.y == (a.x < b.x ? 1u : 0u) ? a.x - b.x : 0xffffffffu;
+}
+bool follows(float4 stamp) { return frames_apart(asuint(stamp.x), asuint(stamp.y)) <= 8u; }
+// Two passes of one frame; the camera is compared besides.
+bool together(float4 stamp) { return frames_apart(asuint(stamp.x), asuint(stamp.y)) <= 2u; }
+
 bool history_valid() {
     float4 h = cells[HIST_META];
-    uint old_lo = asuint(h.x), old_hi = asuint(h.y);
-    bool adjacent = old_lo == 0xffffffffu ? frame_lo == 0 && frame_hi == old_hi + 1
-                                        : frame_lo == old_lo + 1 && frame_hi == old_hi;
+    bool adjacent = follows(h);
     float4 projection = cells[HIST_META + 1];
     return camera_valid != 0 && h.z == 1.0 && adjacent &&
         abs(projection.z - camera_aspect) < 0.02 * camera_aspect &&
@@ -682,15 +698,11 @@ float turn_hold(float previous, float before, float recent, float seconds, float
 float visible_turn_hold() {
     if (camera_valid == 0 || no_ray == 0) return 0.0;
     float4 meta = cells[MEAN_META];
-    uint lo = asuint(meta.x), hi = asuint(meta.y);
-    bool same = frame_lo == lo && frame_hi == hi;
-    bool adjacent = lo == 0xffffffffu ? frame_lo == 0 && frame_hi == hi + 1
-                                      : frame_lo == lo + 1 && frame_hi == hi;
     float4 previous = cells[MEAN_META + 3];
     float seconds = float(time_ms - asuint(meta.w)) * 0.001;
     return turn_hold(previous.w, 0.0, 0.0, seconds,
         dot(previous.xyz, camera_forward.xyz), length(cells[MEAN_META + 1].xyz - camera_at.xyz),
-        meta.z == 1.0 && (same || adjacent));
+        meta.z == 1.0 && follows(meta));
 }
 
 float3 blend_trace(float3 found, float4 traced, float scale) {
@@ -711,6 +723,62 @@ float3 blend_trace(float3 found, float4 traced, float scale) {
 #define WORLD_ANCHORS (WORLD_STATE + 3)
 #define WORLD_RESULT (WORLD_ANCHORS + 8)
 #define PROBE_DEPTH (WORLD_RESULT + TX * TY)
+// `LARP_AMBIENT_SKY` (see `sky_open`): x how far the camera is outdoors (0 to
+// 1), y the sky's luminance as last seen, z 1 once written, w spare; then
+// where the camera was; then the sky's colour (rgb).
+#define SKY_STATE (PROBE_DEPTH + PX * PY)
+// `LARP_AMBIENT_ROOM` (`ROOM_LIGHT`, with `SKY`): the light of the room the camera is in,
+// w 1 once written ([`steady_room`]).
+#define ROOM_STATE (SKY_STATE + 3)
+// Its share of the estimate (0: off), the light a cell gives half of, the seconds it takes.
+#define ROOM_SHARE (float(chroma_scrub >> 24) / 255.0)
+#define ROOM_KNEE (float((chroma_scrub >> 8) & 255u) / 16.0)
+#define ROOM_SECONDS (float((chroma_scrub >> 16) & 255u) / 8.0)
+
+// What a cell adds to the room's light. A patch of sun on the floor or a window is
+// tens of times the room and in one view, not the next: past the knee it counts for ever
+// less. Half its colour: a floor of wood in the sun is not the colour of the whole room.
+float3 room_part(float3 rgb) {
+    if (!finite3(rgb)) return 0.0;
+    rgb = max(rgb, 0.0);
+    float luma = dot(rgb, LUMA);
+    return lerp(luma.xxx, rgb, 0.5) / (1.0 + luma / max(ROOM_KNEE, 0.05));
+}
+
+// How much of the estimate at a surface is the room's own light: none outdoors.
+float4 steady_room() {
+#ifdef ROOM_LIGHT
+    float4 s = cells[SKY_STATE], r = cells[ROOM_STATE];
+    if (no_ray != 0 && ROOM_SHARE > 0.0 && s.z == 1.0 && r.w == 1.0 && finite4(s) && finite4(r))
+        return float4(max(r.rgb, 0.0), ROOM_SHARE * (1.0 - smoothstep(0.05, 0.5, s.x)));
+#endif
+    return 0.0;
+}
+
+// The share of the sky's light let through, and its luminance. Full from half on, so that
+// it does not go up and down with each turn of the view outdoors.
+float2 sky_open() {
+#ifdef SKY
+    float4 s = cells[SKY_STATE];
+    if (no_ray != 0 && (chroma_scrub & 2) != 0 && s.z == 1.0 && finite4(s)) return float2(smoothstep(0.05, 0.5, s.x), clamp(s.y, 0.0, 20.0));
+#endif
+    return 0.0;
+}
+
+// The sky's light on a surface facing `n` (view space): the title's own
+// diffuse light can be near nothing in the shade, so this does not lean on it.
+// All of it facing up, a third facing down.
+float3 sky_light(float3 n) {
+#ifdef SKY
+    float2 sky = sky_open();
+    float3 colour = cells[SKY_STATE + 2].rgb;
+    if (sky.x <= 0.0 || !finite3(colour)) return 0.0;
+    float up = clamp(n.x * camera_right.z + n.y * camera_up.z + n.z * camera_forward.z, -1.0, 1.0);
+    return cap_luma(colour, sky.y) * (0.3 * sky.x * lerp(0.33, 1.0, 0.5 + 0.5 * up));
+#else
+    return 0.0;
+#endif
+}
 
 float3 to_world(float3 p) {
     return camera_at.xyz + camera_right.xyz*p.x + camera_up.xyz*p.y + camera_forward.xyz*p.z;
@@ -729,7 +797,7 @@ void world_meta(uint idx) {
 bool frame_matches(uint idx) {
     float4 v=cells[idx];
     float4 pr=cells[idx+1];
-    return camera_valid!=0 && v.z==1 && asuint(v.x)==frame_lo && asuint(v.y)==frame_hi &&
+    return camera_valid!=0 && v.z==1 && together(v) &&
         abs(pr.x-camera_near)<max(1e-5,.001*camera_near) && abs(pr.y-camera_tan)<.005*camera_tan &&
         abs(pr.z-camera_aspect)<.005*camera_aspect && abs(pr.w-camera_far)<.005*camera_far && dot(cells[idx+2].xyz,camera_right.xyz)>.9999 &&
         dot(cells[idx+3].xyz,camera_up.xyz)>.9999 && dot(cells[idx+4].xyz,camera_forward.xyz)>.9999 &&
@@ -742,10 +810,7 @@ float world_edge(float3 p) {
 }
 bool world_continuous() {
     float4 v=cells[WORLD_STATE];
-    uint lo=asuint(v.x),hi=asuint(v.y);
-    bool same=lo==frame_lo && hi==frame_hi;
-    bool next=lo==0xffffffffu ? frame_lo==0 && frame_hi==hi+1 : frame_lo==lo+1 && frame_hi==hi;
-    return camera_valid!=0 && no_ray!=0 && v.z==1 && (same||next) &&
+    return camera_valid!=0 && no_ray!=0 && v.z==1 && follows(v) &&
         time_ms-asuint(v.w)<=500 && length(cells[WORLD_STATE+1].xyz-camera_at.xyz)<2.0 &&
         dot(cells[WORLD_STATE+2].xyz,camera_forward.xyz)>.5;
 }
@@ -884,7 +949,7 @@ void link_history(uint3 id : SV_DispatchThreadID) {
     float4 saved = cells[SNAP_META];
     float4 proj = cells[SNAP_META + 1];
     bool valid = camera_valid != 0 && saved.z == 1.0 &&
-        asuint(saved.x) == frame_lo && asuint(saved.y) == frame_hi &&
+        together(saved) &&
         abs(saved.w - camera_near) < 1e-4 &&
         all(abs(proj.xyz - float3(camera_tan, camera_far, camera_aspect)) < 1e-3) &&
         all(abs(cells[SNAP_META + 2].xyz - camera_right.xyz) < 1e-4) &&
@@ -1022,16 +1087,106 @@ void keep(uint3 at : SV_DispatchThreadID) {
 #endif
 }
 groupshared float3 sh_mean[64];
+#ifdef SKY
+// Above the horizon: how many cells, how many of them sky, how many sky or
+// farther than a room goes; anywhere, how many far off (the sea, a field).
+// Then the sky's colour and its weight.
+#ifdef ROOM_LIGHT
+groupshared float3 sh_room[64];
+#endif
+groupshared float4 sh_sky[64];
+groupshared float4 sh_blue[64];
+// How many cells hold a light no lit room has, ground in full sun, and that light.
+groupshared float2 sh_sun[64];
+float2 sky_next(float2 was, bool known, float above, float open, float far_off, float wide, float sun, float ground, float light, float seconds, float moved) {
+    seconds = clamp(seconds, 0.0, 0.5);
+    if (above >= 0.06) {
+        // Under trees little sky shows, but what is up there is far; a room's
+        // window shows sky among near walls.
+        float target = smoothstep(0.003, 0.02, open) * smoothstep(0.22, 0.5, far_off);
+        if (!known) return float2(target, light);
+        // What was known outdoors only goes where the view is a room's: next to
+        // nothing far above the horizon. Between posts, walls and trees it holds.
+        float room = 1.0 - smoothstep(0.03, 0.2, far_off);
+        float rate = target > was.x ? 1.0 - exp(-seconds / 0.8) : 1.0 - exp(-(seconds / 10.0 + moved / 5.0) * room);
+        // The sky's own light is only learnt from a view with enough of it; while
+        // nothing is known of it, any piece of sky (between leaves) will do.
+        if (was.y <= 0.0) return float2(lerp(was.x, target, rate), light);
+        // Slowly: the sky is not as bright all around, and the light on the ground
+        // must not follow where one looks.
+        float level = open >= 0.03 ? lerp(was.y, light, 1.0 - exp(-seconds / 8.0)) : was.y;
+        return float2(lerp(was.x, target, rate), level);
+    }
+    if (!known) return 0.0;
+    // Looking down says little of the sky, but a good part of the view far off is no
+    // room's: one who leaves a house looking down has not seen the sky yet.
+    // Nor is a good part of it in full sun: straight down there is nothing far off.
+    // The patch a window throws on a floor is smaller.
+    float lit = smoothstep(0.25, 0.45, sun);
+    float outside = max(smoothstep(0.10, 0.22, wide), lit);
+    float rise = 1.0 - exp(-seconds / 0.8);
+    // The sky learnt through a window is far too dark a one (22 Dec: 0.10 for 1.3, the
+    // shade black): over ground in full sun it has a tenth of that ground's light at least.
+    float level = max(was.y, lerp(was.y, 0.1 * ground, rise * lit));
+    if (outside > was.x) return float2(lerp(was.x, outside, rise), level);
+    // Else what was known fades with the way walked.
+    return float2(was.x * exp(-moved / 60.0), level);
+}
+#endif
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void mean(uint tid : SV_GroupIndex) {
     float3 acc = 0;
     for (uint i = tid; i < CELLS; i += 64) acc += cells[i].rgb;
     sh_mean[tid] = acc;
+#ifdef ROOM_LIGHT
+    float3 part = 0;
+    for (uint r = tid; r < CELLS; r += 64) part += room_part(cells[r].rgb);
+    sh_room[tid] = part;
+#endif
+#ifdef SKY
+    float4 seen_sky = 0;
+    float4 seen_blue = 0;
+    float2 seen_sun = 0;
+    if (camera_valid != 0 && no_ray != 0) {
+        for (uint j = tid; j < CELLS; j += 64) {
+            // Placed by the frame before; the world's z is up.
+            float3 v = cells[CELLS + 1 + j].xyz;
+            float len = length(v);
+            if (!finite1(len) || len < 0.05) continue;
+            float up = (v.x * camera_right.z + v.y * camera_up.z + v.z * camera_forward.z) / len;
+            seen_sky.w += v.z >= 25.0 ? 1.0 : 0.0;
+            float3 rgb = cells[j].rgb;
+            if (finite3(rgb) && dot(rgb, LUMA) >= 1.5) seen_sun += float2(1.0, dot(rgb, LUMA));
+            if (up < 0.05) continue;
+            bool sky = v.z >= 999.0;
+            seen_sky.xyz += float3(1.0, sky ? 1.0 : 0.0, v.z >= 12.0 ? 1.0 : 0.0);
+            if (sky && finite3(rgb)) {
+                // The sun must not stand for the whole sky.
+                rgb = max(rgb, 0.0);
+                float w = 1.0 / (1.0 + dot(rgb, LUMA));
+                seen_blue += float4(rgb * w, w);
+            }
+        }
+    }
+    sh_sky[tid] = seen_sky;
+    sh_blue[tid] = seen_blue;
+    sh_sun[tid] = seen_sun;
+#endif
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint stride = 32; stride > 0; stride >>= 1) {
         if (tid < stride) sh_mean[tid] += sh_mean[tid + stride];
+#ifdef SKY
+        if (tid < stride) {
+            sh_sky[tid] += sh_sky[tid + stride];
+            sh_blue[tid] += sh_blue[tid + stride];
+            sh_sun[tid] += sh_sun[tid + stride];
+#ifdef ROOM_LIGHT
+            sh_room[tid] += sh_room[tid + stride];
+#endif
+        }
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
     if (tid == 0) {
@@ -1042,14 +1197,54 @@ void mean(uint tid : SV_GroupIndex) {
         float4 meta = cells[MEAN_META];
         uint old_lo = asuint(meta.x), old_hi = asuint(meta.y);
         bool same = frame_lo == old_lo && frame_hi == old_hi;
-        bool adjacent = old_lo == 0xffffffffu ? frame_lo == 0 && frame_hi == old_hi + 1
-                                            : frame_lo == old_lo + 1 && frame_hi == old_hi;
+        bool adjacent = !same && follows(meta);
         bool cut = camera_valid != 0 && meta.z == 1.0 && !same &&
             (!adjacent || length(cells[MEAN_META + 1].xyz - camera_at.xyz) >= 15.0);
         float rate = HOLD > 0.0 && dot(now, LUMA) < dot(was.rgb, LUMA) ? follow * 0.25 : follow;
         cells[CELLS] = float4(was.a > 0.0 && !cut ? lerp(was.rgb, now, rate) : now, 1.0);
         if (cut) points[POINTS_READY] = 0;
         if (camera_valid == 0 || no_ray == 0) cells[MEAN_META + 3] = 0.0;
+#ifdef SKY
+        if (camera_valid == 0 || no_ray == 0) {
+            cells[SKY_STATE] = 0;
+#ifdef ROOM_LIGHT
+            cells[ROOM_STATE] = 0;
+#endif
+        } else if (!same || meta.z == 0.0) {
+            float4 state = cells[SKY_STATE];
+            bool known = state.z == 1.0 && finite4(state);
+            // A frame left out is no other place: what is known fades with the way
+            // moved, which a jump elsewhere is as well.
+            float4 got = sh_sky[0];
+            float3 blue = sh_blue[0].rgb / max(sh_blue[0].w, 1e-6);
+            float open = got.y / max(got.x, 1.0);
+            float3 hue = cells[SKY_STATE + 2].rgb;
+            float2 next = sky_next(state.xy, known, got.x / CELLS, open,
+                got.z / max(got.x, 1.0), got.w / CELLS, sh_sun[0].x / CELLS, sh_sun[0].y / max(sh_sun[0].x, 1.0), dot(blue, LUMA), float(time_ms - asuint(meta.w)) * 0.001,
+                known ? length(cells[SKY_STATE + 1].xyz - camera_at.xyz) : 0.0);
+            // Kept for the log: far off above the horizon plus, by tens, anywhere (percent)
+            // and, by ten thousands, in full sun (percent).
+            cells[SKY_STATE] = float4(next, 1.0, got.z / max(got.x, 1.0) + 10.0 * floor(100.0 * got.w / CELLS)
+                + 10000.0 * floor(100.0 * sh_sun[0].x / CELLS));
+            cells[SKY_STATE + 1] = camera_at;
+            bool learnt = finite3(hue) && dot(hue, LUMA) > 0.0;
+            if (open >= 0.03 || (!learnt && open > 0.0)) {
+                float ease = known && learnt && finite3(hue) ? 1.0 - exp(-clamp(float(time_ms - asuint(meta.w)) * 0.001, 0.0, 0.5) / 8.0) : 1.0;
+                hue = lerp(known && learnt ? hue : blue, blue, ease);
+            } else if (!known) {
+                hue = 0.0;
+            }
+            cells[SKY_STATE + 2] = float4(hue, open);
+#ifdef ROOM_LIGHT
+            // Slowly, so that it is the room's and not the view's; the light of the
+            // outdoors is let go faster by one who comes in.
+            float4 held_room = cells[ROOM_STATE];
+            float3 seen_room = sh_room[0] / CELLS;
+            float room_ease = 1.0 - exp(-clamp(float(time_ms - asuint(meta.w)) * 0.001, 0.0, 0.5) / lerp(max(ROOM_SECONDS, 0.1), 2.0, saturate(next.x)));
+            cells[ROOM_STATE] = float4(held_room.w == 1.0 && finite4(held_room) && !cut ? lerp(held_room.rgb, seen_room, room_ease) : seen_room, 1.0);
+#endif
+        }
+#endif
         if (!same || meta.z == 0.0) {
             float4 previous = cells[MEAN_META + 3];
             float seconds = float(time_ms - asuint(meta.w)) * 0.001;
@@ -1355,6 +1550,11 @@ void bound_light(uint3 at : SV_DispatchThreadID, uint tid : SV_GroupIndex) {
         found+=extra.rgb*compatible*max(level,0.0);
     }
 #endif
+#ifdef SKY
+    // Outdoors a missed reflection does see the sky the title put there.
+    float2 sky = sky_open();
+    found = max(found, cap_luma(reflected[at.xy], sky.y) * (0.6 * sky.x * max(level, 0.0)));
+#endif
 #ifdef BOUND_SKY
     reflected[at.xy] = mix_specular(found, reflected[at.xy], constant);
 #else
@@ -1450,12 +1650,8 @@ void raise_without_depth(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height || no_ray == 0) return;
     float4 room = cells[CELLS], recent = cells[MEAN_META + 2];
     float4 meta = cells[MEAN_META];
-    uint lo = asuint(meta.x), hi = asuint(meta.y);
-    bool same = frame_lo == lo && frame_hi == hi;
-    bool adjacent = lo == 0xffffffffu ? frame_lo == 0 && frame_hi == hi + 1
-                                        : frame_lo == lo + 1 && frame_hi == hi;
     if (!(room.a > 0.0 && recent.a > 0.0) || !finite3(room.rgb) || !finite3(recent.rgb)
-        || !(same || adjacent) || time_ms - asuint(meta.w) > 1000u) return;
+        || !follows(meta) || time_ms - asuint(meta.w) > 1000u) return;
     float3 observed = min(max(room.rgb, 0.0), max(recent.rgb, 0.0));
     float luminance = dot(observed, LUMA);
     float adaptive = FLOOR > 0.0 ? min(FLOOR, max(min(FLOOR, 0.01), luminance * 0.25)) : 0.0;
@@ -1552,7 +1748,11 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 room = cells[CELLS].rgb;
     room = any(isnan(room)) || any(isinf(room)) ? 0.0 : max(room, 0.0);
     float3 room_light = no_ray != 0 ? min(room, max(found, 0.0)) : room;
-    found = lerp(found, room_light, MEAN_SHARE) * level * open;
+    float4 steady = steady_room();
+    float in_room = steady.w / max(ROOM_SHARE, 1e-3);
+    found = lerp(lerp(found, room_light, MEAN_SHARE), lerp(found, steady.rgb, steady.w), in_room) * level * open;
+    // The floor below too: its light and its tint were the view's.
+    room = lerp(room, steady.rgb, in_room);
     if (trace_valid) {
         traced /= max(sum, 1e-6);
         found = blend_trace(found, traced, level * open);
@@ -1590,7 +1790,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // a faint violet by the line above. The sky's light keeps green above
     // 0.4x blue, sunsets keep blue low, so neither is touched.
     if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
-    if (chroma_scrub != 0) {
+    if ((chroma_scrub & 1) != 0) {
         // Opt-in chromatic probe-garbage scrub (`LARP_AMBIENT_CHROMA_SCRUB=1`):
         // acid-green (> 2.5x max(r, b)) and electric-cyan (r < 0.35 * min(g, b))
         // spikes left by unbuilt/stale screen probes on thin foliage edges.
@@ -1601,17 +1801,20 @@ void raise(uint3 at : SV_DispatchThreadID) {
     }
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
+    float3 left = was;
     was = limit_probe_light(was, found, most, no_ray);
+    // Outdoors the title's own light is the sky's, which a view of the ground
+    // does not show: it may reach half the sky's luminance, whatever is seen.
+    float2 sky = sky_open();
+    was = max(was, cap_luma(left, 0.5 * sky.x * sky.y * open));
+    was = max(was, sky_light(n) * open);
     // Never under `least` times the estimate (1 without rays; the band's with them).
     float3 now = max(was, found * least);
 #ifdef TURN_DIFFUSE
     // Only lift weak diffuse light. Keep the specular cap tied to the original estimate.
     float4 stamp = cells[MEAN_META];
     // Resolve can run before the current frame's radiance pass.
-    uint stamp_lo = asuint(stamp.x), stamp_hi = asuint(stamp.y);
-    bool fresh = stamp_lo == frame_lo && stamp_hi == frame_hi;
-    fresh = fresh || (stamp_lo == 0xffffffffu ? frame_lo == 0 && frame_hi == stamp_hi + 1
-                                               : frame_lo == stamp_lo + 1 && frame_hi == stamp_hi);
+    bool fresh = follows(stamp);
     if (no_ray != 0 && stamp.z == 1.0 && fresh && time_ms - asuint(stamp.w) <= 500u) {
         float support = cells[MEAN_META + 1].w * level * open;
         if (finite1(support) && support > 0.0 && dot(now, LUMA) < support)
@@ -1668,7 +1871,7 @@ const LEAST: usize = 13;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 12 + 2 * 320 * 180 + 80 * 45 + 4 + 2 * (CELLS / 4) + 2 * CELLS + 1 + 12 + 2 * CELLS + 3 + 8 + 80 * 45 + 160 * 90) * 16;
+const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 12 + 2 * 320 * 180 + 80 * 45 + 4 + 2 * (CELLS / 4) + 2 * CELLS + 1 + 12 + 2 * CELLS + 3 + 8 + 80 * 45 + 160 * 90 + 4) * 16;
 // Includes the readiness element at POINTS_READY in the shaders.
 const POINT_BYTES: u64 = (160 * 90 * 3 + 1) * 16;
 
@@ -1692,6 +1895,127 @@ fn floor_level() -> f32 {
         }
         if !crate::rt::on() { 0.15 } else { 0.0 }
     })
+}
+
+/// `LARP_AMBIENT_SKY` (on without ray tracing; `0` puts it out): outdoors the title's own
+/// indirect light and missed reflections may be as bright as the sky last seen, instead of at most
+/// 1.5 times what is on screen, which darkened shaded ground and walls as the sky left the view.
+/// Indoors (little sky above the horizon) nothing changes. `tour` switches it every
+/// [`SKY_TOUR_MS`] while the title runs, to compare both in one place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sky {
+    Off,
+    On,
+    Tour,
+}
+
+const SKY_TOUR_MS: u64 = 8_000;
+
+fn parse_sky(set: &str) -> Sky {
+    match set.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "no" | "false" => Sky::Off,
+        "tour" => Sky::Tour,
+        _ => Sky::On,
+    }
+}
+
+fn sky_set() -> Sky {
+    static SET: OnceLock<Sky> = OnceLock::new();
+    *SET.get_or_init(|| {
+        if crate::rt::on() { Sky::Off } else { parse_sky(&std::env::var("LARP_AMBIENT_SKY").unwrap_or_default()) }
+    })
+}
+
+/// `LARP_AMBIENT_ROOM` (on with `LARP_AMBIENT_SKY`; `0` puts it out): indoors most of the
+/// estimate is the room's own light, kept over some seconds of views and little moved by a
+/// patch of sun or a window, instead of what the view of the moment shows: a room went from
+/// grey to orange and four times brighter by turning the camera (22 Dec).
+///
+/// Diagnostics builds: `@<file>` is read again every two seconds: `0`, `1`, or
+/// `<share> <knee> <seconds>` ([`RoomLight`]), to settle them in one run.
+fn room_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        sky_asked() && parse_sky(&std::env::var("LARP_AMBIENT_ROOM").unwrap_or_default()) != Sky::Off
+    })
+}
+
+/// How the room's own light is made: its share of the estimate, the light a cell gives half
+/// of (what is brighter counts for ever less) and the seconds it takes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RoomLight {
+    share: f32,
+    knee: f32,
+    seconds: f32,
+}
+
+impl RoomLight {
+    /// Knee: a mean under 0.5 left the house four times darker than the plain one (22 Dec:
+    /// 0.02 for 0.3), nearly all of a room's light coming from its windows.
+    const USUAL: Self = Self { share: 0.65, knee: 4.0, seconds: 12.0 };
+    const OFF: Self = Self { share: 0.0, ..Self::USUAL };
+
+    /// In the shaders' word: bits 8 to 15 the knee, 16 to 23 the seconds, 24 to 31 the share.
+    fn word(self) -> u32 {
+        let byte = |v: f32, most: f32| (v.clamp(0.0, 1.0) * most).round() as u32;
+        byte(self.knee * 16.0 / 255.0, 255.0) << 8 | byte(self.seconds * 8.0 / 255.0, 255.0) << 16 | byte(self.share, 255.0) << 24
+    }
+
+    #[cfg(any(test, feature = "diagnostics"))]
+    fn read(text: &str) -> Option<Self> {
+        let mut n = text.split_whitespace().map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0));
+        match (n.next(), n.next(), n.next(), n.next()) {
+            (Some(Some(0.0)), None, ..) => Some(Self::OFF),
+            (Some(Some(1.0)), None, ..) => Some(Self::USUAL),
+            (Some(Some(share)), Some(Some(knee)), Some(Some(seconds)), None) => Some(Self { share, knee, seconds }),
+            _ => None,
+        }
+    }
+}
+
+fn room_now() -> RoomLight {
+    if !room_asked() {
+        return RoomLight::OFF;
+    }
+    #[cfg(feature = "diagnostics")]
+    {
+        use std::time::{Duration, Instant};
+        static FILE: OnceLock<Option<String>> = OnceLock::new();
+        static LAST: std::sync::Mutex<(Option<Instant>, RoomLight)> = std::sync::Mutex::new((None, RoomLight::USUAL));
+        let file = FILE.get_or_init(|| std::env::var("LARP_AMBIENT_ROOM").ok()?.trim().strip_prefix('@').map(str::to_owned));
+        if let Some(file) = file {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.0.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
+                let now = std::fs::read_to_string(file).ok().and_then(|t| RoomLight::read(&t)).unwrap_or(last.1);
+                if last.0.is_none() || now != last.1 {
+                    tracing::info!(?now, "the room's own light (LARP_AMBIENT_ROOM)");
+                }
+                *last = (Some(Instant::now()), now);
+            }
+            return last.1;
+        }
+    }
+    RoomLight::USUAL
+}
+
+fn sky_asked() -> bool {
+    sky_set() != Sky::Off
+}
+
+fn sky_now() -> bool {
+    match sky_set() {
+        Sky::Off => false,
+        Sky::On => true,
+        Sky::Tour => {
+            static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+            let turn = crate::host::now_ms() / SKY_TOUR_MS;
+            let on = turn % 2 == 1;
+            if LAST.swap(turn, AtomicOrdering::Relaxed) != turn {
+                tracing::info!(on, "sky light tour (LARP_AMBIENT_SKY=tour)");
+            }
+            on
+        }
+    }
 }
 
 fn air_room_asked() -> bool {
@@ -1773,9 +2097,22 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     } else {
         "#define TURN_HOLD\n"
     };
+    let sky_def = if room_asked() {
+        "#define SKY\n#define ROOM_LIGHT\n"
+    } else if sky_asked() {
+        "#define SKY\n"
+    } else {
+        ""
+    };
+    if room_asked() {
+        tracing::info!("a room keeps its own light (LARP_AMBIENT_ROOM=1)");
+    }
+    if sky_asked() {
+        tracing::info!("the sky's light is kept outdoors (LARP_AMBIENT_SKY=1)");
+    }
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
         let code = crate::host::compile(
-            &format!("#define {part}\n{turn_hold_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
+            &format!("#define {part}\n{turn_hold_def}{sky_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
             entry,
             s!("cs_5_1"),
         )?;
@@ -1859,7 +2196,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
                 }
             }
             let code = crate::host::compile(
-                &format!("#define {defs}{turn_hold_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
+                &format!("#define {defs}{turn_hold_def}{sky_def}#define HOLD {:?}\n#define FLOOR {:?}\n{SOURCE}", hold(), floor_level()),
                 s!("raise"),
                 s!("cs_5_1"),
             )?;
@@ -1940,6 +2277,16 @@ fn aside() -> bool {
     })
 }
 
+/// Has the passes made while the title still loads (it makes its upscaler's
+/// context long before its first world): asked for by the first world, they took
+/// ten seconds on an RX 5600 XT, and the room it opens in was black till then.
+/// Only where the stand-in is known to run, a card without mesh shaders or rays.
+pub(crate) fn prepare() {
+    if larp_shader::emit::host_is_amd() && larp_shader::emit::mesh_emulation() && aside() && on(Role::Resolve) {
+        let _ = pass();
+    }
+}
+
 fn pass() -> Option<&'static Pass> {
     if !aside() {
         return PASS.get_or_init(build).as_ref();
@@ -1978,6 +2325,62 @@ pub(crate) fn around() -> Option<(&'static ID3D12Resource, &'static ID3D12Resour
     };
     let pass = pass()?;
     Some((&pass.cells, &pass.points, level, constant))
+}
+
+/// The kept state of the sky and the room's light, in the log every two seconds (builds with
+/// diagnostics, `LARP_AMBIENT_SKY` set): copied after the pass that writes it and read later,
+/// without waiting; a torn read only spoils a line of the log.
+#[cfg(feature = "diagnostics")]
+fn sky_said(list: &HostList, cells: &ID3D12Resource) {
+    struct Back(ID3D12Resource, *const [f32; 4]);
+    // SAFETY: a buffer that stays mapped, only read here.
+    unsafe impl Send for Back {}
+    unsafe impl Sync for Back {}
+    static BACK: OnceLock<Option<Back>> = OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let back = BACK.get_or_init(|| {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: 64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        let (mut made, mut at): (Option<ID3D12Resource>, _) = (None, std::ptr::null_mut());
+        // SAFETY: plain object creation; a read-back buffer may stay mapped.
+        unsafe {
+            host()?
+                .device
+                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut made)
+                .ok()?;
+            made.as_ref()?.Map(0, None, Some(&mut at)).ok()?;
+        }
+        Some(Back(made?, at.cast()))
+    });
+    let Some(back) = back else { return };
+    let now = crate::host::now_ms();
+    let last = LAST.load(AtomicOrdering::Relaxed);
+    if now.saturating_sub(last) >= 2_000
+        && LAST.compare_exchange(last, now, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed).is_ok()
+    {
+        // SAFETY: 64 mapped bytes.
+        let [sky, room, hue, steady] = unsafe { back.1.cast::<[[f32; 4]; 4]>().read_volatile() };
+        tracing::info!(on = sky_now(), outdoors = sky[0], light = sky[1], known = sky[2], far = sky[3], open = hue[3], ?hue, ?room, ?steady, "the kept sky");
+    }
+    let sky = CELL_BYTES - 4 * 16;
+    let l = &list.list;
+    // SAFETY: an open list; `cells` was just written through an unordered access view.
+    unsafe {
+        l.ResourceBarrier(&[crate::host::transition(cells, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        l.CopyBufferRegion(&back.0, 0, cells, sky, 16);
+        l.CopyBufferRegion(&back.0, 16, cells, CELLS * 16, 16);
+        l.CopyBufferRegion(&back.0, 32, cells, sky + 32, 32);
+        l.ResourceBarrier(&[crate::host::transition(cells, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+    }
 }
 
 fn uav_barrier(list: &ID3D12GraphicsCommandList) {
@@ -2468,7 +2871,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[MOST] = most.to_bits();
     words[10] = if role == Role::Alpha { alpha() } else { air() }.to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
-    words[12] = u32::from(chroma_scrub());
+    words[12] = u32::from(chroma_scrub()) | u32::from(sky_now()) << 1 | room_now().word();
     words[LEAST] = least.to_bits();
     words[38] = u32::from(!crate::rt::on());
     let hybrid = pass.hybrid.as_ref().filter(|_| !crate::rt::on());
@@ -2520,6 +2923,10 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Radiance => {
                 run(pass.world.as_ref().map_or(&pass.keep, |w| &w.keep), 8, 9, 1);
                 run(&pass.mean, 1, 1, 1);
+                #[cfg(feature = "diagnostics")]
+                if sky_asked() {
+                    sky_said(list, &pass.cells);
+                }
                 if let Some(w) = &pass.world { run(&w.update, 1, 1, 1); }
                 if let Some(h) = hybrid {
                     if words[17] != 0 {
@@ -2642,6 +3049,13 @@ mod tests {
             ("AIR\n#define AIR_ROOM", s!("clear_air")),
             ("REFLECT", s!("reflect_light")),
             ("BOUND", s!("bound_light")),
+            ("KEEP\n#define SKY", s!("mean")),
+            ("KEEP\n#define SKY\n#define TURN_HOLD\n#define TURN_DIFFUSE", s!("mean")),
+            ("RAISE\n#define SKY\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 6\n#define SPEC_PROBE_CAP\n#define SPEC_CAP_MUL 1.0", s!("raise")),
+            ("BOUND\n#define SKY", s!("bound_light")),
+            ("KEEP\n#define SKY\n#define ROOM_LIGHT", s!("mean")),
+            ("KEEP\n#define SKY\n#define ROOM_LIGHT\n#define TURN_HOLD\n#define TURN_DIFFUSE", s!("mean")),
+            ("RAISE\n#define SKY\n#define ROOM_LIGHT\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE\n#define AO_TAPS 6\n#define SPEC_PROBE_CAP\n#define SPEC_CAP_MUL 1.0", s!("raise")),
         ];
         for (part, entry) in passes {
             let code = crate::host::compile(&format!("#define {part}\n#define FLOOR 0.55\n{SOURCE}"), entry, s!("cs_5_1"));
@@ -2778,5 +3192,384 @@ mod tests {
         assert_eq!(role(b"xxxxCS_ScreenProbes_TemporalResolve.pdb"), Some(Role::Resolve));
         assert_eq!(role(b"xxxxCS_CacheScreenSpaceRadiance.pdb"), Some(Role::Radiance));
         assert_eq!(role(b"xxxxCS_AccumulateLocalLightInscatteringVolume.pdb"), Some(Role::Air));
+    }
+
+    #[test]
+    fn sky_setting() {
+        for off in ["0", " Off ", "no", "false"] {
+            assert_eq!(parse_sky(off), Sky::Off, "{off}");
+        }
+        for on in ["", " 1 ", "@file"] {
+            assert_eq!(parse_sky(on), Sky::On, "{on}");
+        }
+        assert_eq!(parse_sky("tour"), Sky::Tour);
+    }
+
+    /// The passes `mean`, `raise` and `bound_light` run on WARP on a made-up view.
+    mod sky_on_warp {
+        use super::super::*;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+        use windows::core::{Interface, PCSTR};
+
+        const W: u32 = 64;
+        const H: u32 = 36;
+        const N: usize = CELLS as usize;
+        const MEAN: usize = N;
+        const PLACES: usize = N + 1;
+        const SKY: usize = CELL_BYTES as usize / 16 - 4;
+        const READY: usize = 160 * 90 * 3;
+
+        /// One test at a time: every one gets the process's one WARP device, and the
+        /// software driver went down (`d3d10warp.dll`, 0xc0000005) with two at work on it.
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        /// After the end of each buffer, to see that no pass writes there.
+        const PAST: usize = 64;
+        const MARK: [f32; 4] = [-7.0, 11.0, -13.0, 17.0];
+
+        struct Card {
+            _turn: std::sync::MutexGuard<'static, ()>,
+            device: ID3D12Device,
+            queue: ID3D12CommandQueue,
+            fence: ID3D12Fence,
+            sent: std::cell::Cell<u64>,
+        }
+
+        impl Card {
+            fn new() -> Self {
+                let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+                // SAFETY: plain creations on the software adapter.
+                unsafe {
+                    let adapter: IDXGIAdapter = CreateDXGIFactory1::<IDXGIFactory4>().unwrap().EnumWarpAdapter().unwrap();
+                    let mut device: Option<ID3D12Device> = None;
+                    D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+                    let device = device.unwrap();
+                    let queue = device
+                        .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                        .unwrap();
+                    let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                    Self { _turn: turn, device, queue, fence, sent: Default::default() }
+                }
+            }
+
+            fn resource(&self, kind: D3D12_HEAP_TYPE, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+                let heap = D3D12_HEAP_PROPERTIES { Type: kind, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
+                let mut made: Option<ID3D12Resource> = None;
+                // SAFETY: a plain creation.
+                unsafe { self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut made).unwrap() };
+                made.unwrap()
+            }
+
+            fn buffer(&self, kind: D3D12_HEAP_TYPE, bytes: u64, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+                let flags = if kind == D3D12_HEAP_TYPE_DEFAULT { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE };
+                self.resource(kind, &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: bytes, Height: 1, DepthOrArraySize: 1, MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR, Flags: flags,
+                    ..Default::default()
+                }, state)
+            }
+
+            fn upload<T: Copy>(&self, data: &[T]) -> ID3D12Resource {
+                let bytes = std::mem::size_of_val(data);
+                let made = self.buffer(D3D12_HEAP_TYPE_UPLOAD, bytes as u64, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut at = std::ptr::null_mut();
+                // SAFETY: the buffer is as long as the data.
+                unsafe {
+                    made.Map(0, None, Some(&mut at)).unwrap();
+                    std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), at.cast::<u8>(), bytes);
+                    made.Unmap(0, None);
+                }
+                made
+            }
+
+            /// Records, sends and waits.
+            fn run(&self, record: impl FnOnce(&ID3D12GraphicsCommandList)) {
+                // SAFETY: everything recorded lives until the wait ends.
+                unsafe {
+                    let alloc: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                    let list: ID3D12GraphicsCommandList =
+                        self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+                    record(&list);
+                    list.Close().unwrap();
+                    self.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+                    let want = self.sent.get() + 1;
+                    self.sent.set(want);
+                    self.queue.Signal(&self.fence, want).unwrap();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while self.fence.GetCompletedValue() < want {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                    self.device.GetDeviceRemovedReason().unwrap();
+                }
+            }
+
+            fn read<T: Copy>(&self, from: &ID3D12Resource, count: usize) -> Vec<T> {
+                let bytes = (count * size_of::<T>()) as u64;
+                let back = self.buffer(D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+                // SAFETY: both hold `bytes`.
+                self.run(|l| unsafe { l.CopyBufferRegion(&back, 0, from, 0, bytes) });
+                let mut at = std::ptr::null_mut();
+                unsafe {
+                    back.Map(0, None, Some(&mut at)).unwrap();
+                    let out = std::slice::from_raw_parts(at.cast::<T>(), count).to_vec();
+                    back.Unmap(0, None);
+                    out
+                }
+            }
+
+            /// One pass; the image it writes is `texel` everywhere, and its middle texel after is given back.
+            fn pass(&self, defs: &str, entry: PCSTR, groups: [u32; 2], words: &[u32; WORDS], cells: &ID3D12Resource, points: &ID3D12Resource,
+                depth: f32, image: DXGI_FORMAT, texel: u32) -> u32 {
+                let code = crate::host::compile(&format!("#define {defs}\n#define HOLD 0.45\n#define FLOOR 0.15\n{SOURCE}"), entry, s!("cs_5_1")).unwrap();
+                let texture = |format| D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: W.into(), Height: H, DepthOrArraySize: 1, MipLevels: 1, Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, ..Default::default()
+                };
+                let z = self.resource(D3D12_HEAP_TYPE_DEFAULT, &texture(DXGI_FORMAT_R32_FLOAT), D3D12_RESOURCE_STATE_COPY_DEST);
+                let out = self.resource(D3D12_HEAP_TYPE_DEFAULT, &texture(image), D3D12_RESOURCE_STATE_COPY_DEST);
+                // 64 texels of 4 bytes: rows of 256 bytes, as copies want them.
+                let (zs, ts) = (self.upload(&vec![depth; (W * H) as usize]), self.upload(&vec![texel; (W * H) as usize]));
+                let back = self.buffer(D3D12_HEAP_TYPE_DEFAULT, u64::from(W * H * 4), D3D12_RESOURCE_STATE_COMMON);
+                let whole = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::ManuallyDrop::new(Some(r.clone())), Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let rows = |r: &ID3D12Resource, format| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::ManuallyDrop::new(Some(r.clone())), Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0, Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: W, Height: H, Depth: 1, RowPitch: W * 4 },
+                    } },
+                };
+                // SAFETY: as the title's own use of these passes; the views are of live textures.
+                unsafe {
+                    let root: ID3D12RootSignature = self.device.CreateRootSignature(0, &code).unwrap();
+                    let pso: ID3D12PipelineState = self.device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                        ..Default::default()
+                    }).unwrap();
+                    let heap: ID3D12DescriptorHeap = self.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: 2, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0,
+                    }).unwrap();
+                    let step = self.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    let (cpu, gpu) = (heap.GetCPUDescriptorHandleForHeapStart(), heap.GetGPUDescriptorHandleForHeapStart());
+                    self.device.CreateShaderResourceView(&z, None, cpu);
+                    self.device.CreateUnorderedAccessView(&out, None, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + step as usize });
+                    self.run(|l| {
+                        l.CopyTextureRegion(&whole(&z), 0, 0, 0, &rows(&zs, DXGI_FORMAT_R32_FLOAT), None);
+                        l.CopyTextureRegion(&whole(&out), 0, 0, 0, &rows(&ts, image), None);
+                        l.ResourceBarrier(&[
+                            crate::host::transition(&z, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                            crate::host::transition(&out, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                        ]);
+                        l.SetDescriptorHeaps(&[Some(heap.clone())]);
+                        l.SetComputeRootSignature(&root);
+                        l.SetPipelineState(&pso);
+                        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+                        l.SetComputeRootDescriptorTable(1, gpu);
+                        l.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(step) });
+                        l.SetComputeRootUnorderedAccessView(3, cells.GetGPUVirtualAddress());
+                        l.SetComputeRootUnorderedAccessView(4, points.GetGPUVirtualAddress());
+                        l.Dispatch(groups[0], groups[1], 1);
+                        l.ResourceBarrier(&[crate::host::transition(&out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                        l.CopyTextureRegion(&rows(&back, image), 0, 0, 0, &whole(&out), None);
+                    });
+                }
+                self.read::<u32>(&back, (W * H) as usize)[(H / 2 * W + W / 2) as usize]
+            }
+        }
+
+        fn luma_packed(v: u32) -> f32 {
+            let scale = 2f32.powi((v >> 27) as i32 - 24);
+            0.2126 * (v & 511) as f32 * scale + 0.7152 * (v >> 9 & 511) as f32 * scale + 0.0722 * (v >> 18 & 511) as f32 * scale
+        }
+
+        /// A view with `sky` of its rows sky of light 1, all else light 0.05, then the ground alone;
+        /// the light left on that ground, the reflection there and the kept state.
+        fn walk(card: &Card, sky: u32, wall: f32, steps: f32, gap: u64, wide: u32, lit: u32, with: bool, flag: bool) -> (f32, f32, [f32; 4]) {
+            let (light, miss, cells) = walk_from(card, sky, wall, steps, gap, wide, lit, if with { "\n#define SKY" } else { "" }, RoomLight::OFF, flag, None);
+            (light, miss, cells[SKY])
+        }
+
+        /// As [`walk`], the sky's light set to `light` once the first view is over.
+        fn walk_from(card: &Card, sky: u32, wall: f32, steps: f32, gap: u64, wide: u32, lit: u32, def: &str, room: RoomLight, flag: bool, light: Option<f32>) -> (f32, f32, Vec<[f32; 4]>) {
+            let (mut cells, mut points) = (vec![[0f32; 4]; CELL_BYTES as usize / 16], vec![[0f32; 4]; READY + 1]);
+            for (i, p) in points[..48 * 27 * 3].iter_mut().enumerate() {
+                p[3] = 0.05;
+                let _ = i;
+            }
+            points[READY] = [1.0, 48.0, 27.0, 0.0];
+            let whole = (cells.len(), points.len());
+            cells.resize(whole.0 + PAST, MARK);
+            points.resize(whole.1 + PAST, MARK);
+            let mut words = [0u32; WORDS];
+            for (at, v) in [(0, 0.72f32), (2, 0.0), (3, 0.6), (4, 0.1), (5, 0.45), (8, 0.04), (9, 4.0), (10, 1.0), (13, 1.0)] {
+                words[at] = v.to_bits();
+            }
+            words[6] = W;
+            words[7] = H;
+            words[12] = u32::from(flag) << 1 | if def.contains("ROOM_LIGHT") { room.word() } else { 0 };
+            words[38] = 1;
+            let camera = |down: bool, x: f32| crate::dlssfg::Camera {
+                // Rows right, up, back: level along y, or straight down.
+                matrix: if down {
+                    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.0, 2.0, 1.0]]
+                } else {
+                    [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [x, 0.0, 2.0, 1.0]]
+                },
+                near: 0.1, far: 1000.0, fov_degrees: 48.5, aspect: 16.0 / 9.0,
+            };
+            let buffer = |data: &[[f32; 4]]| {
+                let from = card.upload(data);
+                let to = card.buffer(D3D12_HEAP_TYPE_DEFAULT, (data.len() * 16) as u64, D3D12_RESOURCE_STATE_COMMON);
+                card.run(|l| unsafe { l.CopyBufferRegion(&to, 0, &from, 0, (data.len() * 16) as u64) });
+                to
+            };
+            for frame in 1..=if wide + lit == 0 { 2u64 } else { 9 } {
+                let down = frame >= 2;
+                for i in 0..N {
+                    let (x, y) = (i as u32 % W, i as u32 / W);
+                    let is_sky = !down && y < sky;
+                    let z = if is_sky { 1000.0 } else if down { if y < wide { 60.0 } else { 5.0 } } else { wall };
+                    let ndc = [(x as f32 + 0.5) / 32.0 - 1.0, (y as f32 + 0.5) / 18.0 - 1.0];
+                    cells[i] = [if is_sky { 1.0 } else if down && y < lit { 3.0 } else { 0.05 }; 4];
+                    cells[PLACES + i] = [ndc[0] * 0.45 * 16.0 / 9.0 * z, -ndc[1] * 0.45 * z, z, z * z];
+                }
+                camera_words(&mut words, [1664, 936], if down { frame + gap } else { frame }, Some(camera(down, if down { steps } else { 0.0 })));
+                assert_eq!(words[17], 1);
+                words[39] = frame as u32 * if wide + lit == 0 { 33 } else { 400 };
+                let (c, p) = (buffer(&cells), buffer(&points));
+                card.pass(&format!("KEEP{def}"), s!("mean"), [1, 1], &words, &c, &p, 0.02, DXGI_FORMAT_R32_UINT, 0);
+                cells = card.read(&c, cells.len());
+                assert!(cells[MEAN][3] == 1.0);
+                if let (1, Some(light)) = (frame, light) {
+                    cells[SKY][1] = light;
+                }
+            }
+            let (c, p) = (buffer(&cells), buffer(&points));
+            // 0.6 grey in the title's packed form: 307 * 2^-9, exponent 15.
+            let left = if wall > 12.0 { 0 } else { 307 | 307 << 9 | 307 << 18 | 15 << 27 };
+            let light = card.pass(&format!("RAISE{def}\n#define AO_TAPS 6"), s!("raise"), [8, 5], &words, &c, &p, 0.02, DXGI_FORMAT_R32_UINT, left);
+            words[0] = 0.75f32.to_bits();
+            // 0.5 in each channel of R11G11B10_FLOAT.
+            let half = 14 << 6 | (14 << 6) << 11 | (14 << 5) << 22;
+            let miss = card.pass(&format!("BOUND{def}"), s!("bound_light"), [8, 5], &words, &c, &p, 0.02, DXGI_FORMAT_R11G11B10_FLOAT, half);
+            let (after, after_points) = (card.read::<[f32; 4]>(&c, cells.len()), card.read::<[f32; 4]>(&p, points.len()));
+            assert!(after[whole.0..].iter().chain(&after_points[whole.1..]).all(|v| *v == MARK), "written past the end");
+            let green = miss >> 11 & 0x7ff;
+            let miss = if green == 0 { 0.0 } else { (1.0 + (green & 63) as f32 / 64.0) * 2f32.powi((green >> 6) as i32 - 15) };
+            (luma_packed(light), miss, cells)
+        }
+
+        /// The kept light of the sky, `light` before, after nine views down with `lit` rows of
+        /// 32 by 18 in full sun (light 3).
+        fn dimly(card: &Card, lit: u32, light: f32) -> f32 {
+            walk_from(card, 3, 5.0, 0.0, 0, 0, lit, "\n#define SKY", RoomLight::OFF, true, Some(light)).2[SKY][1]
+        }
+
+        #[test]
+        fn the_rooms_light_is_read_and_packed() {
+            assert_eq!(RoomLight::read("1\r\n"), Some(RoomLight::USUAL));
+            assert_eq!(RoomLight::read(" 0 "), Some(RoomLight::OFF));
+            assert_eq!(RoomLight::read("0.5 2 6"), Some(RoomLight { share: 0.5, knee: 2.0, seconds: 6.0 }));
+            assert!(["", "0.5", "1 2", "a b c", "1 2 3 4", "-1 2 3"].iter().all(|t| RoomLight::read(t).is_none()));
+            assert_eq!(RoomLight::USUAL.word(), 64 << 8 | 96 << 16 | 166 << 24);
+            assert_eq!(RoomLight::OFF.word() >> 24, 0);
+        }
+
+        #[test]
+        fn a_room_keeps_its_own_light() {
+            let card = Card::new();
+            let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            // Nine views down over 3.2 s, `lit` rows of the 36 in full sun.
+            let see_with = |sky: u32, lit: u32, room: bool, light: RoomLight| {
+                let def = if room { "\n#define SKY\n#define ROOM_LIGHT" } else { "\n#define SKY" };
+                let (light, miss, cells) = walk_from(&card, sky, 5.0, 0.0, 0, 0, lit, def, light, true, None);
+                (light, miss, luma(cells[MEAN]), luma(cells[SKY + 3]), cells[SKY][0])
+            };
+            let see = |sky, lit, room| see_with(sky, lit, room, RoomLight { knee: 0.5, seconds: 8.0, ..RoomLight::USUAL });
+            // As set for the game the room is not darker than its own mean by much.
+            let usual = see_with(3, 6, true, RoomLight::USUAL);
+            assert!(usual.3 > 0.45 * usual.2 && usual.3 < usual.2, "{usual:?}");
+            // Put out in the run: as without it.
+            let out_now = see_with(3, 6, true, RoomLight::OFF);
+            assert_eq!((out_now.0, out_now.1), { let old = see(3, 6, false); (old.0, old.1) });
+            let (plain, patch) = (see(3, 1, true), see(3, 6, true));
+            let (plain_old, patch_old) = (see(3, 1, false), see(3, 6, false));
+            println!("room {plain:?}, with a patch {patch:?}; as before {plain_old:?}, {patch_old:?}");
+            // The patch moves the room's own light far less than the plain mean.
+            let grown = |a: f32, b: f32| b / a - 1.0;
+            assert!(grown(plain.3, patch.3) < 0.5 * grown(plain.2, patch.2), "{patch:?} {plain:?}");
+            // And so the light left on a surface.
+            assert!(grown(plain.0, patch.0) < 0.6 * grown(plain_old.0, patch_old.0), "{patch:?} {plain:?}");
+            assert!(patch.3 > 0.0 && patch.3 < 0.25, "{patch:?}");
+            // Nothing of it without the switch, and nothing outdoors with it.
+            assert_eq!((plain_old.3, patch_old.3), (0.0, 0.0));
+            let (out, out_old) = (see(18, 1, true), see(18, 1, false));
+            assert!(out.4 > 0.8, "{out:?}");
+            assert_eq!((out.0, out.1), (out_old.0, out_old.1));
+        }
+
+        /// The number of the frame read 2 apart (or the same twice) is no frame left out: the
+        /// room's light goes on as it was, and is made anew only past the frames allowed.
+        #[test]
+        fn a_number_read_apart_forgets_no_room() {
+            let card = Card::new();
+            let mean = |gap: u64| {
+                let def = "\n#define SKY\n#define ROOM_LIGHT";
+                let (light, _, cells) = walk_from(&card, 6, 5.0, 0.0, gap, 0, 0, def, RoomLight::USUAL, true, None);
+                (light, cells[MEAN], cells[SKY + 3])
+            };
+            let (next, two, eight, far) = (mean(0), mean(1), mean(7), mean(8));
+            println!("next {next:?}, two apart {two:?}, eight {eight:?}, nine {far:?}");
+            assert_eq!(next, two);
+            assert_eq!(next, eight);
+            assert!(far.1[0] < 0.5 * next.1[0] && far.2[0] < 0.5 * next.2[0], "{far:?} {next:?}");
+        }
+
+        #[test]
+        fn looking_down_outdoors_keeps_the_sky_and_rooms_stay() {
+            let card = Card::new();
+            let old = walk(&card, 18, 5.0, 0.0, 0, 0, 0, false, false);
+            let new = walk(&card, 18, 5.0, 0.0, 0, 0, 0, true, true);
+            let off = walk(&card, 18, 5.0, 0.0, 0, 0, 0, true, false);
+            let room_old = walk(&card, 3, 5.0, 0.0, 0, 0, 0, false, false);
+            let room = walk(&card, 3, 5.0, 0.0, 0, 0, 0, true, true);
+            let walked = walk(&card, 18, 5.0, 90.0, 0, 0, 0, true, true);
+            // Trees: as little sky as the room's window, but nothing near above the horizon. The title's own
+            // light is nothing there, as seen in the game's shade (22 Dec): the sky's must come alone.
+            let trees = walk(&card, 3, 30.0, 0.0, 0, 0, 0, true, true);
+            println!("trees {trees:?}");
+            // Frames left out between the view of the sky and the ground: no other place.
+            let late = walk(&card, 3, 30.0, 0.0, 20, 0, 0, true, true);
+            println!("late {late:?}");
+            assert!((late.0 - trees.0).abs() < 0.02 && late.2[0] > 0.8, "{late:?}");
+            assert!(trees.0 > 2.0 * room.0 && trees.2[0] > 0.8, "{trees:?}");
+            println!("outdoors {old:?} -> {new:?}, off {off:?}; room {room_old:?} -> {room:?}; walked 90 m {walked:?}");
+            assert!(old.0 < 0.2, "{old:?}");
+            assert!(new.0 > 2.0 * old.0 && new.0 <= 0.6, "{new:?}");
+            assert!(new.1 > old.1 && new.1 <= 0.5, "{new:?}");
+            assert_eq!((off.0, off.1), (old.0, old.1));
+            assert_eq!((room.0, room.1), (room_old.0, room_old.1));
+            assert!(walked.2[0] < new.2[0] && walked.0 < new.0);
+            // Out of a house looking down (22 Dec: the ground black, the skin burnt): the sea far off tells.
+            let out = walk(&card, 3, 5.0, 0.0, 0, 9, 0, true, true);
+            println!("out of the house {out:?}");
+            assert!(out.2[0] > 0.8 && out.0 > 2.0 * room.0, "{out:?}");
+            // Straight down nothing is far off: the boards in full sun tell. A window's patch does not.
+            let sun = walk(&card, 3, 5.0, 0.0, 0, 0, 20, true, true);
+            let patch = walk(&card, 3, 5.0, 0.0, 0, 0, 6, true, true);
+            println!("boards in the sun {sun:?}, a patch on the floor {patch:?}");
+            assert!(sun.2[0] > 0.8, "{sun:?}");
+            assert!(patch.2[0] <= room.2[0] + 0.01, "{patch:?}");
+            // The sky's light: raised by the ground in the sun only, to a tenth of it at most.
+            let dim = |lit: u32, light: f32| dimly(&card, lit, light);
+            let (raised, kept, patch) = (dim(20, 0.1), dim(20, 2.0), dim(6, 0.1));
+            println!("the sky's light over the sun {raised}, known brighter {kept}, over a patch {patch}");
+            assert!(raised > 0.25 && raised <= 0.3 + 1e-3);
+            assert_eq!((kept, patch), (2.0, 0.1));
+        }
     }
 }

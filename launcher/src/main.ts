@@ -91,6 +91,7 @@ import type {
   UpdateProgress,
   Values,
 } from './types'
+import { releaseNotes } from './updateNotes'
 import { backendText } from './backend-text'
 import { esc, navigationIndex, renderChoices, renderSwitch } from './ui'
 import './theme.css'
@@ -276,6 +277,12 @@ function isAmdGpu(): boolean {
 
 /** Whether the shader cache is filled; null until looked at. */
 let shadersReady: boolean | null = null
+/** The cache is filled, but by a version whose shaders this one cannot use. */
+let shadersOutdated = false
+/** How far the game's complete preparation got, by the engine's own note; null until looked at. */
+let completeLoad: 'first' | 'partial' | 'ready' | 'driver' | 'update' | null = null
+/** Once per run of the launcher: canceling it is an answer. */
+let autoPrepared = false
 let gettingReady = false
 const getReadyHtml = new WeakMap<HTMLElement, string>()
 
@@ -289,10 +296,60 @@ function neededRuntimes(): Package[] {
 
 async function refreshShadersReady(): Promise<void> {
   const cacheDir = config.paths.cacheDir
-  const ready = cacheDir ? await invoke<boolean>('shaders_prepared', { cacheDir }).catch(() => null) : null
+  const state = cacheDir ? await invoke<string>('shaders_state', { cacheDir }).catch(() => null) : null
   if (cacheDir !== config.paths.cacheDir) return
-  shadersReady = ready
+  shadersReady = state === null ? null : state === 'ready'
+  shadersOutdated = state === 'outdated'
   updateChrome()
+}
+
+async function refreshCompleteLoad(): Promise<void> {
+  const cacheDir = config.paths.cacheDir
+  const wanted = cacheDir && config.launch.pipelineLoad === 'complete'
+  const state = wanted ? await invoke<typeof completeLoad>('complete_load_state', { config }).catch(() => null) : null
+  if (cacheDir !== config.paths.cacheDir) return
+  completeLoad = state
+  updateLoadChoice()
+}
+
+/** The long wait is told only while it is still ahead: once done, it never comes back by itself. */
+function loadChoiceText(): string {
+  if (config.launch.pipelineLoad !== 'complete') return t('Prepares what is used most. New places may stutter a little the first time.')
+  switch (completeLoad) {
+    case 'ready': return t('Complete preparation: ready ✓')
+    case 'driver': return t('Your graphics driver changed: part of the preparation has to be repeated once.')
+    case 'update': return t('This version changed the shaders: part of the preparation has to be repeated once.')
+  }
+  if (process?.active && process.kind === 'play') return t('This only happens the first time. Do not close the game.')
+  return completeLoad === 'partial'
+    ? t('It was left halfway. The next time you play, it continues where it stopped.')
+    : t('Prepares almost everything to avoid stutters in new places. Only the first time: it can take more than 20 minutes, depending on your PC. After that it loads much faster.')
+}
+
+function renderLoadChoice(): string {
+  return `
+        <div class="section-head"><h2 class="section-title" id="load-choice-title">${tx('Preparation while the game loads')}</h2></div>
+        <div class="quick-item">
+          <div class="quick-copy">
+            <span class="quick-label" role="status">${esc(loadChoiceText())}</span>
+            <small class="quick-hint">${tx(config.launch.pipelineLoad === 'complete' && completeLoad !== 'ready'
+              ? 'To finish it, press Play, enter your game and let that loading screen end. It is separate from Prepare Shaders.'
+              : 'It is done inside the game, on its loading screen. It is separate from Prepare Shaders.')}</small>
+          </div>
+          <div class="quick-pair">${renderChoices('option', 'pipelineLoad', 'Preparation while the game loads', config.launch.pipelineLoad, [
+            { value: 'quick', label: 'Quick' },
+            { value: 'complete', label: 'Complete' },
+          ], isBusyProcess())}</div>
+        </div>`
+}
+
+function updateLoadChoice(): void {
+  const host = el('play-load')
+  if (!host) return
+  const html = renderLoadChoice()
+  if (getReadyHtml.get(host) === html) return
+  getReadyHtml.set(host, html)
+  replaceContent(host, html)
 }
 
 /** What is left before the first game, in one place and with one button. */
@@ -309,7 +366,7 @@ function renderGetReady(): string {
   return `
     <section class="get-ready" aria-label="${tx('Get ready to play')}">
       <div class="get-ready-head">
-        <div><strong>${tx('Get ready to play')}</strong><small>${tx('You only need to do this the first time.')}</small></div>
+        <div><strong>${tx('Get ready to play')}</strong><small>${tx(shadersOutdated ? 'This version needs to prepare the shaders again. Do it before you play.' : 'You only need to do this the first time.')}</small></div>
         <button type="button" class="btn primary" id="get-ready" data-action="get-ready"${busy || isBusyProcess() || updateInstalling ? ' disabled' : ''}>
           ${icons.download}<span>${runtimeBusy ? tx('Installing…') : tx('Prepare everything')}</span>
         </button>
@@ -344,6 +401,16 @@ async function getReady(): Promise<void> {
     gettingReady = false
     updateGetReady()
   }
+}
+
+/** After an update whose shaders are other ones, prepares them without being asked. Never
+ *  on a first install, where the card explains it, nor when the prepared ones still serve. */
+async function prepareAfterUpdate(): Promise<void> {
+  if (autoPrepared || !shadersOutdated || !ready || !runtimesChecked || hardwarePending) return
+  if (gettingReady || runtimeBusy || modsBusy || updateInstalling || isBusyProcess() || neededRuntimes().length) return
+  autoPrepared = true
+  await launchProcess('shaders')
+  if (process?.active) setNotice(t('This version needs to prepare the shaders again, so it has started by itself. You can cancel it.'))
 }
 
 /** A component that arrives can improve the recommendation: who was on it stays on it. */
@@ -1044,6 +1111,8 @@ function updateChrome(): void {
 
   updateHeroButtons()
   updateGetReady()
+  updateLoadChoice()
+  void prepareAfterUpdate()
   updateShaderDrawer()
   updateSyncPill()
   drawUpdateUi()
@@ -1150,6 +1219,7 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
+// Older versions open in the browser: most of them cannot update themselves again.
 const NOMESH_DIRECT_RELEASES = true
 
 function isSeriesS(): boolean {
@@ -1712,6 +1782,7 @@ async function applyLowSpecPreset(id: LowSpecPresetId, flashPrefix?: string, ins
 
 const PRESERVED_ON_LOWSPEC_RESET = new Set<keyof LaunchOptions>([
   'gameLanguage',
+  'pipelineLoad',
   'autoMinimize',
   'skipIntro',
   'disableNativeMods',
@@ -1805,6 +1876,7 @@ function renderMemoryFit(): string {
         <span>${tx('Video memory')}</span>
         <span class="memory-bar" aria-hidden="true">${[1, 2, 3, 4].map(n => `<i${n <= level ? ' class="on"' : ''}></i>`).join('')}</span>
         <strong>${tx(MEMORY_FIT[fit])}</strong>
+        <small>${tx('Only changes with resolution, texture detail, Series X mode or frame generation')}</small>
       </div>`
 }
 
@@ -1968,6 +2040,23 @@ function updateFactsBar(): void {
   if (bar) replaceContent(bar, renderFactsBarInner())
 }
 
+/** The keys the game itself never names, most useful first. */
+function renderGameKeys(): string {
+  const keys: [string, string][] = [
+    ['F10', tx('Settings menu')],
+    ['F9', tx('FPS and performance panel')],
+    ['F7', tx('First or third person')],
+    ['Alt + Enter', tx('Windowed or borderless')],
+    ['F8', tx('Vehicle camera centering')],
+    ['F5', tx('Keyboard driving on or off')],
+    ['F6', tx('Free or lock the mouse')],
+  ]
+  return `<section class="quick-card" aria-labelledby="game-keys-title">
+        <div class="section-head"><h2 class="section-title" id="game-keys-title">${tx('Keys while playing')}</h2></div>
+        <dl class="game-keys">${keys.map(([key, does]) => `<div><dt><kbd dir="ltr">${key}</kbd></dt><dd>${does}</dd></div>`).join('')}</dl>
+      </section>`
+}
+
 function renderPlay(): string {
   // Prepare can run before the data folder is ready for Play.
   return `
@@ -2025,7 +2114,9 @@ function renderPlay(): string {
           </button>
         </div>
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
-      </section>` : ''}
+      </section>
+      <section class="quick-card" id="play-load" aria-labelledby="load-choice-title">${renderLoadChoice()}</section>
+      ${renderGameKeys()}` : ''}
 
       <footer class="facts-bar" id="play-facts">${renderFactsBarInner()}</footer>
     </div>`
@@ -3710,6 +3801,7 @@ async function refreshReady(): Promise<void> {
   ready = pathsReady('play', pathStates)
   void applyRecommendedOnce()
   void refreshShadersReady()
+  void refreshCompleteLoad()
   if (tab === 'Play' && (wasReady !== ready || !ready)) {
     renderPane()
   } else if (tab === 'Play') {
@@ -4092,13 +4184,15 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
   const field = launchFields.find(f => f.key === key)
-  const label = key === 'resolution' ? t('Resolution') : t(field?.label ?? key)
+  const label = key === 'resolution' ? t('Resolution')
+    : key === 'pipelineLoad' ? t('Preparation while the game loads') : t(field?.label ?? key)
   const choice = field?.choices?.find(([id]) => id === String(value))
   const valStr = choice ? launchChoiceLabel(choice[1])
     : typeof value === 'boolean' ? (value ? t('On') : t('Off'))
     : value == null ? t('Default') : formatChoiceLabel(String(value))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
+  if (key === 'pipelineLoad') void refreshCompleteLoad()
 }
 
 function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
@@ -4757,11 +4851,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       else await showPreviousVersions()
       break
     case 'check-update':
-      if (NOMESH_DIRECT_RELEASES) await invoke<void>('open_link', { name: 'nomesh-releases' })
+      if (updateInfo?.updateAvailable) showUpdateDialog()
       else await checkForUpdates(true)
       break
     case 'install-update':
-      await installUpdate()
+      showUpdateDialog()
       break
     case 'dismiss-update':
       updateDismissed = true
@@ -4771,7 +4865,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (LowSpec releases on GitHub)
  * ============================================================================ */
 
 // Lock the editable regions, keeping the progress banner and window buttons
@@ -4809,10 +4903,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
-      railBtn.title = t('VODKA v{0} is available — click to install', updateInfo.latestVersion)
+      railBtn.title = t('VODKA NoMesh LowSpec v{0} is available — click to install', updateInfo.latestVersion)
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('LowSpec releases')}</span>`
-      railBtn.title = t('LowSpec releases')
+      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check for updates')}</span>`
+      railBtn.title = t('Check for updates')
     }
   }
 
@@ -4847,13 +4941,12 @@ function drawUpdateUi(): void {
   }
 
   if (updateInfo?.updateAvailable) {
-    const sizeText = updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ''
     const busy = isBusyProcess() || runtimeBusy || modsBusy || !!setupBusy
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>${tx('VODKA v{0} is available', updateInfo.latestVersion)}</strong>
-          <small>${tx('Installed v{0}{1} · Verified with SHA-256 from {2}', updateInfo.currentVersion, sizeText, updateInfo.source ?? 'GitHub')}</small>
+          <strong>${tx('VODKA NoMesh LowSpec v{0} is available', updateInfo.latestVersion)}</strong>
+          <small>${tx('Your saved games, settings and shader cache are kept.')}</small>
         </div>
         <div class="update-banner-actions">
           <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Later')}</button>
@@ -4867,11 +4960,6 @@ function drawUpdateUi(): void {
 
 async function checkForUpdates(manual: boolean): Promise<void> {
   if (updateChecking || updateInstalling) return
-  if (manual && updateInfo?.updateAvailable && updateDismissed) {
-    updateDismissed = false
-    drawUpdateUi()
-    return
-  }
   updateChecking = true
   drawUpdateUi()
   try {
@@ -4879,14 +4967,60 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     updateInfo = info
     if (info.updateAvailable) {
       updateDismissed = false
+      if (manual) showUpdateDialog()
     } else if (manual) {
-      setNotice(t('VODKA v{0} is up to date.', info.currentVersion))
+      setNotice(t('VODKA NoMesh LowSpec v{0} is up to date.', info.currentVersion))
     }
-  } catch (error) {
-    if (manual) setNotice(error, true)
+  } catch {
+    if (manual) setNotice(t('Could not check for updates. Check your connection and try again.'), true)
   } finally {
     updateChecking = false
     drawUpdateUi()
+  }
+}
+
+/** What the update brings and what it keeps, with the only button that installs it. */
+function showUpdateDialog(): void {
+  const info = updateInfo
+  if (!info?.updateAvailable || updateInstalling || document.querySelector('dialog[open]')) return
+  const size = info.assetSize ? ` · <bdi>${esc(formatBytes(info.assetSize))}</bdi>` : ''
+  const notes = releaseNotes(info.notes ?? '', getLanguage())
+  const dialog = document.createElement('dialog')
+  dialog.className = 'version-picker update-dialog'
+  dialog.setAttribute('aria-labelledby', 'update-title')
+  dialog.innerHTML = `
+    <h2 id="update-title">${tx('VODKA NoMesh LowSpec v{0} is available', info.latestVersion)}</h2>
+    <p>${tx('Installed version: v{0}', info.currentVersion)}${size}</p>
+    ${notes.length ? `<div class="update-notes" dir="auto" tabindex="0">${notes.map(({ kind, text }) => `<p class="note-${kind}">${esc(text)}</p>`).join('')}</div>` : ''}
+    <p class="update-keep">${icons.check}<span>${tx('Your saved games, settings and shader cache are kept.')}</span></p>
+    <div class="version-actions">
+      <button class="btn" type="button">${tx('Cancel')}</button>
+      <button class="btn primary" type="button" autofocus>${tx('Update & Restart')}</button>
+    </div>`
+  const [cancel, install] = dialog.querySelectorAll('button')
+  dialog.onkeydown = event => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+  }
+  cancel.onclick = () => dialog.close()
+  install.onclick = event => {
+    // The second half of a double click on the banner must not approve it.
+    if (!dialog.open || event.detail > 1) return
+    dialog.close()
+    void installUpdate()
+  }
+  dialog.onclose = () => dialog.remove()
+  app.append(dialog)
+  dialog.showModal()
+}
+
+// The window closes itself during an update. Confirm the result when it comes back.
+const UPDATED_TO = 'vodka-updated-to'
+
+function reportFinishedUpdate(): void {
+  const version = localStorage.getItem(UPDATED_TO)
+  localStorage.removeItem(UPDATED_TO)
+  if (version && version === boot.appVersion) {
+    setNotice(t('VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.', version))
   }
 }
 
@@ -4973,11 +5107,15 @@ async function installUpdate(version?: string): Promise<void> {
   updateChrome()
   try {
     await flushPendingWrites()
+    localStorage.setItem(UPDATED_TO, version?.slice(1) ?? updateInfo?.latestVersion ?? '')
     await invoke<UpdateInfo>('install_update', { larpExe: config.paths.larpExe, version: version ?? null })
   } catch (error) {
     setUpdateEditingLocked(false)
     updateProgress = undefined
-    setNotice(error, true)
+    localStorage.removeItem(UPDATED_TO)
+    // The installer puts every file back, or names the ones it could not.
+    const restored = !String(error).includes('Could not restore')
+    setNotice((restored ? t('The update was not installed. Your current version, saved games and settings are unchanged.') + '\n' : '') + error, true)
     updateChrome()
   }
 }
@@ -5497,9 +5635,9 @@ function mountShell(): void {
                 <span class="rail-link-text"><strong>GitHub</strong><small>${tx('Guide & updates')}</small></span>
               </button>
             </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('LowSpec releases')}">
-              <span class="rail-update-ver">v1.3.0</span>
-              <span class="rail-update-label">${tx('LowSpec releases')}</span>
+            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates')}">
+              <span class="rail-update-ver">v${esc(boot.appVersion)}</span>
+              <span class="rail-update-label">${tx('Check for updates')}</span>
             </button>
           </div>
         </aside>
@@ -5511,7 +5649,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA NoMesh LowSpec update')}" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -5578,6 +5716,9 @@ async function main(): Promise<void> {
   mountShell()
   definitions = new Map(boot.definitions.map(def => [def.key, def]))
 
+  // The game finishes it while the launcher is out of sight.
+  window.addEventListener('focus', () => { if (process?.active) void refreshCompleteLoad() })
+
   await Promise.all([
     listen<ProcessStatus>('process-status', ({ payload }) => {
       const wasActive = !!process?.active
@@ -5588,6 +5729,7 @@ async function main(): Promise<void> {
       if (!process.active) {
         stopping = false
         if (process.kind === 'shaders') {
+          autoPrepared = true
           shaderStats.compileLimit = null
           shaderResult = { interrupted: process.cancelled || process.failed }
           void refreshShadersReady()
@@ -5601,6 +5743,7 @@ async function main(): Promise<void> {
           setNotice(process.kind === 'shaders' && tab === 'Play' ? undefined : process.message, process.failed)
         }
         if (process.kind === 'play') {
+          void refreshCompleteLoad()
           void refreshSettings()
           void refreshBindings()
         }
@@ -5660,9 +5803,8 @@ async function main(): Promise<void> {
     void refreshRuntimes(false)
   }
   drawUpdateUi()
-  window.setTimeout(() => {
-    if (!NOMESH_DIRECT_RELEASES) void checkForUpdates(false)
-  }, 1200)
+  reportFinishedUpdate()
+  window.setTimeout(() => void checkForUpdates(false), 1200)
 
   // Keep the Play checklist visible while recommendations load in the background.
   void refreshSetup()

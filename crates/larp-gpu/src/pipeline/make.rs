@@ -304,7 +304,9 @@ fn preload_allowed_for(tier: u8) -> bool {
 }
 
 pub(super) mod compiler_guard;
+mod full_prep;
 mod prebind;
+mod warm_compute;
 
 /// Evidence for the two drop messages only. A preload tier is eligibility,
 /// not the worker's decision, and neither proves a driver cache hit.
@@ -1605,7 +1607,13 @@ fn admit_preload(p: &Pending, startup: bool, defer: impl FnOnce(u128) -> bool) -
 
 /// Lazy mode skips replay of the full creation list. Still prepare the
 /// pipelines a cutscene cannot afford to wait on during its first shots.
+/// The full preparation ([`full_prep`]) is the one run that is not.
 pub(super) fn lazy_pipelines() -> bool {
+    lazy_configured() && !full_prep::running()
+}
+
+/// Lazy as launched, whatever this run prepares.
+pub(super) fn lazy_configured() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("LARP_LAZY_PIPELINES")
@@ -1681,8 +1689,10 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     };
     if should_queue {
         queue(&p);
+    } else if p.computes() {
+        warm_compute::later(&p);
     }
-    if lazy && !p.computes() && prior_quads().contains(p.key()) {
+    if (lazy || full_prep::running()) && !p.computes() && prior_quads().contains(p.key()) {
         let q = shared(Pending::quad_of(&p));
         q.mark_preload_drawn();
         queue(&q);
@@ -1967,8 +1977,11 @@ pub fn wait_until_all_made() {
     set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
     while phases_pending(&LISTING, &WAITING) {
+        full_prep::tick();
         std::thread::sleep(Duration::from_millis(50));
     }
+    warm_compute::finish_in_load();
+    full_prep::finished_load();
     set_worker_phase(&AT_PHASES, false);
     sync_driver_compiler_priority(false);
     super::shed_dxil();
@@ -2146,6 +2159,7 @@ fn progress() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && !phases_pending(&LISTING, &WAITING) && since.elapsed() >= HOLD_EMPTY {
                     end_startup();
+                    crate::overlay::tell_keys();
                     sync_driver_compiler_priority(false);
                     super::blobs::startup_drained();
                     tracing::info!(
@@ -2195,42 +2209,27 @@ fn progress() {
 
 /// The progress panel: the count, and a bar under it.
 fn progress_panel(made: u64, of: u64, pressure: Option<Pressure>) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let count = format!("{made} / {of}");
+    use crate::overlay::{At, Band, Panel, Row, Span, Tone, word};
     let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
-    let mut panel = Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: "Compiling pipelines".into(), tone: Tone::Text },
-                    Span { column: COLUMNS - count.len() as u16, text: count, tone: Tone::Value },
-                ],
-            },
-            Row {
-                band: Band::Meter { parts: vec![(filled, crate::overlay::accent_rgb())], mark: None, thick: 4 },
-                spans: Vec::new(),
-            },
-        ],
-    };
-    if let Some(Pressure { resource, slots }) = pressure {
-        let resource = match resource {
-            super::MemoryLimit::Commit => "Windows commit",
-            super::MemoryLimit::Ram => "available RAM",
-        };
-        let workers = if slots == 1 { "worker" } else { "workers" };
-        panel.rows.push(Row {
+    let mut rows = vec![
+        Row {
             band: Band::Plain,
-            spans: vec![Span {
-                column: 0,
-                text: format!("Low {resource} - up to {slots} {workers}"),
-                tone: Tone::Value,
-            }],
-        });
+            spans: vec![
+                Span::new(At::Start, word("top.compiling", "Preparing pipelines"), Tone::Text),
+                Span::new(At::End(0), format!("{made} / {of}"), Tone::Value),
+            ],
+        },
+        Row { band: Band::Meter { parts: vec![(filled, crate::overlay::accent_rgb())], mark: None }, spans: Vec::new() },
+    ];
+    if let Some(Pressure { resource, slots }) = pressure {
+        let text = match resource {
+            super::MemoryLimit::Commit => word("top.low_commit", "Windows is low on memory: {} at a time"),
+            super::MemoryLimit::Ram => word("top.low_ram", "Low free RAM: {} at a time"),
+        };
+        let spans = vec![Span::new(At::Start, text.replace("{}", &slots.to_string()), Tone::Fixed)];
+        rows.push(Row { band: Band::Plain, spans });
     }
-    panel
+    Panel { width: 480, rows }
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.
@@ -4188,15 +4187,14 @@ mod tests {
         let p = Arc::new(Pending::new(Vec::new(), None));
         assert_eq!(queue.push(&p, QUEUED), Some(true));
         for (commit, phys, message) in [
-            (1917, 6527, "Low Windows commit - up to 2 workers"),
-            (6527, 1917, "Low available RAM - up to 2 workers"),
-            (6527, 900, "Low available RAM - up to 1 worker"),
-            (6527, 2500, "Low available RAM - up to 2 workers"),
+            (1917, 6527, "Windows is low on memory: 2 at a time"),
+            (6527, 1917, "Low free RAM: 2 at a time"),
+            (6527, 900, "Low free RAM: 1 at a time"),
+            (6527, 2500, "Low free RAM: 2 at a time"),
         ] {
             assert!(queue.pause_for_memory(2, || Some((commit << 20, phys << 20))));
             let panel = progress_panel(17, 42, queue.pressure(8));
             assert_eq!(panel.rows[2].spans[0].text, message);
-            assert!(message.len() <= usize::from(panel.columns));
             assert_eq!(queue.pressure(1), None);
         }
         assert_eq!(queue.pressure(2), None);

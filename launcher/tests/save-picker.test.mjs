@@ -203,7 +203,7 @@ test('one button installs what is needed and then prepares the shaders, once', a
   const host = {}
   const pkg = (id, status) => ({ id, title: id, status })
   const state = {
-    ready: true, runtimesChecked: true, hardwarePending: false, shadersReady: false, process: undefined, hardware: {},
+    ready: true, runtimesChecked: true, hardwarePending: false, shadersReady: false, shadersOutdated: false, process: undefined, hardware: {},
     packages: [pkg('agility', 'Missing'), pkg('fsr', 'Verified'), pkg('helixsr', 'Missing')],
     gettingReady: false, runtimeBusy: false, updateInstalling: false, isBusyProcess: () => false, getReadyHtml: new WeakMap(),
     selectedRuntimes: () => ({ pending: state.packages.filter(p => p.id === 'agility' && p.status !== 'Verified') }),
@@ -231,7 +231,63 @@ test('one button installs what is needed and then prepares the shaders, once', a
   state.offline = false
   await state.getReady()
   assert.deepEqual(calls.splice(0), [['install', 'agility', 'helixsr'], ['shaders']])
+  assert.match(host.html, /You only need to do this the first time/)
+  state.shadersOutdated = true
+  state.updateGetReady()
+  assert.match(host.html, /This version needs to prepare the shaders again/)
   state.shadersReady = true
+  state.shadersOutdated = false
   state.updateGetReady()
   assert.equal(host.html, '')
+})
+
+test('after an update the shaders are prepared by themselves, once and only when they are of no use', async () => {
+  const code = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'prepareAfterUpdate')
+  const run = async change => {
+    const calls = []
+    const state = {
+      autoPrepared: false, shadersOutdated: true, ready: true, runtimesChecked: true, hardwarePending: false,
+      gettingReady: false, runtimeBusy: false, modsBusy: false, updateInstalling: false, process: undefined,
+      isBusyProcess: () => false, neededRuntimes: () => [], t: key => key,
+      setNotice: text => calls.push(text),
+      async launchProcess(kind) { calls.push(kind); state.process = { active: true } },
+      ...change,
+    }
+    new Script(ts.transpileModule(code.getText(main), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText).runInNewContext(state)
+    await state.prepareAfterUpdate()
+    await state.prepareAfterUpdate()
+    return calls
+  }
+  const calls = await run({})
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0], 'shaders')
+  assert.match(calls[1], /started by itself/)
+  for (const change of [
+    { shadersOutdated: false }, { ready: false }, { runtimesChecked: false }, { hardwarePending: true },
+    { runtimeBusy: true }, { updateInstalling: true }, { isBusyProcess: () => true }, { neededRuntimes: () => [{}] },
+  ]) assert.deepEqual(await run(change), [], JSON.stringify(change))
+})
+
+test('the long wait of the complete loading is told only while it is still ahead', () => {
+  const code = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'loadChoiceText')
+  const text = change => {
+    const state = {
+      config: { launch: { pipelineLoad: 'complete' } }, completeLoad: 'first', process: undefined, t: key => key, ...change,
+    }
+    return new Script(ts.transpileModule(code.getText(main), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText + ';loadChoiceText()').runInNewContext(state)
+  }
+  const process = { active: true, kind: 'play' }
+  assert.match(text({}), /Only the first time: it can take more than 20 minutes/)
+  assert.match(text({ process }), /Do not close the game/)
+  assert.match(text({ completeLoad: 'partial' }), /continues where it stopped/)
+  for (const change of [{}, { process }]) {
+    assert.equal(text({ completeLoad: 'ready', ...change }), 'Complete preparation: ready ✓')
+    assert.match(text({ completeLoad: 'driver', ...change }), /driver changed/)
+    assert.match(text({ completeLoad: 'update', ...change }), /version changed/)
+  }
+  assert.match(text({ config: { launch: { pipelineLoad: 'quick' } } }), /used most/)
 })

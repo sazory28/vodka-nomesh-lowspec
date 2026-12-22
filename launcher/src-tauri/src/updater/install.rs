@@ -8,6 +8,13 @@ pub(super) struct Package {
     vodka: bool,
 }
 
+impl Package {
+    pub(super) fn verify_version(&self, version: &str) -> Result<()> {
+        let launcher = self.launcher.as_deref().context("Downloaded VODKA release is missing vodka-launcher.exe")?;
+        history::verify_version(&format!("v{version}"), launcher)
+    }
+}
+
 pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Package> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -399,6 +406,17 @@ impl<'a> Journal<'a> {
                 obsolete.push(file.path());
             }
         }
+        // The variant folders hold only files this launcher shipped. One left
+        // behind would keep replacing a shader the new release dropped.
+        for name in crate::pcsetup::RELEASE_VARIANTS {
+            let shipped = Path::new("shader-replace").join(name);
+            let path = existing.join(name);
+            if !package.entries.iter().any(|(rel, _)| *rel == shipped)
+                && path.parent().is_some_and(Path::is_dir)
+            {
+                obsolete.push(path);
+            }
+        }
         for path in obsolete {
             self.retire(&path)?;
         }
@@ -746,7 +764,7 @@ mod tests {
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
         let current = launcher_dir.join("vodka-launcher.exe");
-        let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;launcher-config.json";
+        let previous = b"MZ...VODKA-BUILD-ID:lowspec-1.5.0-rc1;launcher-config.json";
         fs::write(&current, previous).unwrap();
         fs::write(&core, b"original").unwrap();
         let mut locks = None;
@@ -834,6 +852,26 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_dropped_by_the_new_release_is_removed_and_restored_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("vodka-launcher.exe");
+        fs::write(&current, b"old launcher").unwrap();
+        let shaders = root.join("shader-replace");
+        let dropped = shaders.join(crate::pcsetup::RELEASE_VARIANTS[0]);
+        let custom = dropped.with_file_name("1111222233334444.pixel.dxil");
+        fs::create_dir_all(dropped.parent().unwrap()).unwrap();
+        for path in [&dropped, &custom] {
+            fs::write(path, b"old").unwrap();
+        }
+        assert!(apply(package(), root, Some(&current), |_| bail!("no start")).is_err());
+        assert_eq!(fs::read(&dropped).unwrap(), b"old");
+        apply(package(), root, Some(&current), |_| Ok(())).unwrap();
+        assert!(!dropped.exists());
+        assert_eq!(fs::read(&custom).unwrap(), b"old");
+    }
+
+    #[test]
     fn successful_install_preserves_unrelated_shader_and_user_state() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -870,11 +908,12 @@ mod tests {
 
     #[test]
     #[ignore = "Pass an official release ZIP and its tag via VODKA_TEST_RELEASE_ZIP and VODKA_TEST_RELEASE_TAG"]
-    fn verify_downloaded_history_fixture() {
+    fn release_zip_installs() {
         let file = File::open(std::env::var_os("VODKA_TEST_RELEASE_ZIP").unwrap()).unwrap();
         let tag = std::env::var("VODKA_TEST_RELEASE_TAG").unwrap();
-        let package = unpack(file, Some(&tag)).unwrap();
+        let package = unpack(file, None).unwrap();
         assert!(package.vodka && package.launcher.is_some());
+        package.verify_version(tag.trim_start_matches('v')).unwrap();
         assert!(
             package
                 .entries
@@ -894,7 +933,7 @@ mod tests {
         fs::write(&config, b"preserve me").unwrap();
         apply(package, root, Some(&current), |target| {
             ensure!(target == current, "Wrong restart path");
-            history::verify_pair(&tag, &fs::read(&core)?, &fs::read(target)?)
+            history::verify_version(&tag, &fs::read(target)?)
         })
         .unwrap();
         assert_eq!(fs::read(&config).unwrap(), b"preserve me");

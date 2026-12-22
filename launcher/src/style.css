@@ -1406,7 +1406,52 @@ html[dir="rtl"] .console-empty {
   flex: none;
 }
 
+/* Whole sentences, not a name: easier to read without the label weight. */
+#play-load .quick-label {
+  font-weight: 450;
+  line-height: 1.5;
+}
+
+#play-load .quick-hint {
+  margin-top: 4px;
+}
+
 /* Bottom Facts Strip (Downhill Revived Inspired) */
+.game-keys {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 8px 22px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.game-keys div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.game-keys dt {
+  flex: none;
+}
+
+.game-keys dd {
+  margin: 0;
+  color: var(--fg-muted);
+}
+
+.game-keys kbd {
+  display: inline-block;
+  min-width: 36px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: center;
+}
+
 .facts-bar {
   display: flex;
   align-items: center;

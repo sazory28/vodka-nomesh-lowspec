@@ -405,12 +405,16 @@ async fn import_runtime(
 
 #[tauri::command]
 async fn check_update() -> Reply<updater::UpdateInfo> {
-    Err("Upstream automatic updates are disabled for this NoMesh comparison build.".to_owned())
+    async_runtime::spawn_blocking(|| reply(updater::check()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn previous_releases() -> Reply<Vec<updater::UpdateInfo>> {
-    Err("Upstream automatic updates are disabled for this NoMesh comparison build.".to_owned())
+    async_runtime::spawn_blocking(|| reply(updater::previous_releases()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -420,8 +424,14 @@ async fn install_update(
     larp_exe: PathBuf,
     version: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
-    let _ = (app, state, larp_exe, version);
-    Err("Upstream automatic updates are disabled for this NoMesh comparison build.".to_owned())
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply(freeze_for_update(&state, || {
+            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
@@ -480,8 +490,15 @@ async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply
 }
 
 #[tauri::command(async)]
-fn shaders_prepared(cache_dir: PathBuf) -> bool {
-    pcsetup::shaders_prepared(&cache_dir)
+fn shaders_state(cache_dir: PathBuf) -> &'static str {
+    pcsetup::shaders_state(&cache_dir)
+}
+
+#[tauri::command(async)]
+fn complete_load_state(config: Config) -> &'static str {
+    let root = config.paths.larp_exe.parent().unwrap_or(std::path::Path::new(""));
+    let shaders = process::shader_replace_dir(&config.paths, root);
+    pcsetup::complete_load_state(&config.paths.cache_dir, &pcsetup::complete_load_key(shaders.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -815,6 +832,7 @@ fn main() {
             let base = std::env::current_exe()?
                 .parent().map(Path::to_owned)
                 .ok_or_else(|| anyhow::anyhow!("Launcher executable has no parent directory"))?;
+            std::thread::spawn(updater::cleanup_old_launcher);
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
             app.manage(Launcher::new(base));
@@ -872,7 +890,8 @@ fn main() {
             open_link,
             pc_checks,
             pc_fix,
-            shaders_prepared,
+            shaders_state,
+            complete_load_state,
             count_saves,
             find_saves,
             import_saves,

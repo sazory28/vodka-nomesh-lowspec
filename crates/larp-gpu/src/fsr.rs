@@ -436,8 +436,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     history.begin_epoch(crate::dlss::temporal_epoch());
                     let (frame_ms, invalid_time) = history::frame_time(d.frame_ms);
                     d.frame_ms = frame_ms;
+                    #[cfg(feature = "diagnostics")]
+                    let (asked, apart) = (title.reset != 0, history.apart(frame));
                     temporal_reset = history.reset(title.render, output, frame, temporal_reset || invalid_time);
                     d.reset = u8::from(temporal_reset);
+                    #[cfg(feature = "diagnostics")]
+                    note_resets(asked, invalid_time, apart, temporal_reset, title.jitter);
                     // SAFETY: the runtime's context, an open host list and live
                     // host resources.
                     crate::cardzones::own(list, "layer: upscaler (FSR)");
@@ -502,6 +506,33 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         SKIPPED.fetch_add(1, Relaxed);
     }
     code
+}
+
+/// Why the kept picture was let go, counted and said every 120 dispatches.
+#[cfg(feature = "diagnostics")]
+fn note_resets(asked: bool, invalid_time: bool, apart: Option<i64>, reset: bool, jitter: [f32; 2]) {
+    static SEEN: std::sync::Mutex<[u32; 9]> = std::sync::Mutex::new([0; 9]);
+    let mut n = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let at = match apart {
+        None => 4,
+        Some(0) => 5,
+        Some(1) => 6,
+        Some(2) => 7,
+        Some(_) => 8,
+    };
+    n[0] += 1;
+    n[1] += u32::from(reset);
+    n[2] += u32::from(asked);
+    n[3] += u32::from(invalid_time);
+    n[at] += 1;
+    if n[0] == 120 {
+        tracing::info!(
+            resets = n[1], title_asked = n[2], bad_time = n[3], nothing_kept = n[4],
+            apart_0 = n[5], apart_1 = n[6], apart_2 = n[7], apart_other = n[8], ?jitter,
+            "FSR: the kept picture over 120 dispatches"
+        );
+        *n = [0; 9];
+    }
 }
 
 /// The FSR part of the upscaler's report line (diagnostics builds).

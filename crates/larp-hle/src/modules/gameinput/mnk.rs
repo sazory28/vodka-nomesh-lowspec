@@ -1843,6 +1843,11 @@ pub(crate) fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, 
     mutate_key(control_key, aliases, &val)
 }
 
+/// The keys a control has in a new `bindings.ini`.
+pub(crate) fn reset_binding(control: &ControlMeta) -> Result<PathBuf, String> {
+    mutate_key(control.key, control.aliases, control.default_text)
+}
+
 pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
     save_edit(|_| Ok(DEFAULT_BINDINGS_INI.to_owned()))
 }

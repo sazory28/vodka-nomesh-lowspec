@@ -95,6 +95,7 @@ test('Play ending reloads the F10 mapping before an unrelated edit', async () =>
   const { state } = fixture()
   await state.refreshBindings()
   const calls = []
+  state.refreshCompleteLoad = () => {}
   state.invoke = (command, args) => {
     calls.push([command, structuredClone(args)])
     return { source: { path: 'data/bindings.ini', digest: 'f10' }, bindings: { keys: { A: ['X'] } }, error: null }

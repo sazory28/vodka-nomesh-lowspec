@@ -1171,10 +1171,79 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
     collect_sources(current, candidates, extra)
 }
 
+/// The translator that last finished preparing the shaders of a cache folder.
+const PREPARED_BY: &str = "shaders-prepared-by.txt";
+
+/// Notes that this version prepared the shaders of `cache_dir`.
+pub fn mark_shaders_prepared(cache_dir: &Path) -> std::io::Result<()> {
+    fs::write(cache_dir.join(PREPARED_BY), env!("VODKA_TRANSLATOR_ID"))
+}
+
+/// `ready`, `missing`, or `outdated`: the cache is full, but an earlier version
+/// prepared it and this one would translate the shaders again during play. A
+/// full cache without a note is from a version that did not leave one.
+pub fn shaders_state(cache_dir: &Path) -> &'static str {
+    if !shaders_prepared(cache_dir) {
+        return "missing";
+    }
+    match fs::read_to_string(cache_dir.join(PREPARED_BY)) {
+        Ok(id) if id.trim() == env!("VODKA_TRANSLATOR_ID") => "ready",
+        _ => "outdated",
+    }
+}
+
+/// Raised by hand when the engine's own way of preparing everything changes.
+const COMPLETE_LOAD_REVISION: &str = "p1";
+
+/// What a complete loading is good for: this graphics driver, this version's
+/// shader translator and the replaced shaders in use. The engine repeats what
+/// it must when any is another one.
+pub fn complete_load_key(shader_replace: Option<&Path>) -> String {
+    // NVIDIA's version carries its release number after it.
+    let driver = crate::hardware::detect().driver_version;
+    let driver = driver.as_deref().and_then(|v| v.split(' ').next()).unwrap_or("unknown");
+    let replaced = shader_replace.map_or(0, folder_id);
+    format!("{driver};{};{replaced:016x};{COMPLETE_LOAD_REVISION}", env!("VODKA_TRANSLATOR_ID"))
+}
+
+/// Identifies the files directly in `dir`, by name and content (FNV-1a).
+fn folder_id(dir: &Path) -> u64 {
+    let mut files: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| (entry.file_name().to_string_lossy().to_ascii_lowercase(), entry.path()))
+        .collect();
+    files.sort();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for (name, path) in files {
+        for byte in name.into_bytes().into_iter().chain([0]).chain(fs::read(path).unwrap_or_default()) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// How far the engine got with it, by its note in the pipeline cache: `first`,
+/// `partial`, `ready`, or, for one finished under another key, what changed:
+/// `driver` or `update`.
+pub fn complete_load_state(cache_dir: &Path, key: &str) -> &'static str {
+    let note = fs::read_to_string(cache_dir.join("pipelines").join("full-preparation.txt")).unwrap_or_default();
+    let value = |name: &str| {
+        note.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()))
+    };
+    let (made_for, state) = (value("key").unwrap_or_default(), value("state").unwrap_or_default());
+    match state {
+        "done" if made_for == key => "ready",
+        "partial" if made_for == key => "partial",
+        "done" if made_for.split(';').next() != key.split(';').next() => "driver",
+        "done" => "update",
+        _ => "first",
+    }
+}
+
 /// Whether the shader cache holds about what Prepare Shaders leaves (some
 /// 25,000 programs). Entries are spread evenly over 256 folders by their hash,
 /// so a few folders tell the size without listing them all.
-pub fn shaders_prepared(cache_dir: &Path) -> bool {
+fn shaders_prepared(cache_dir: &Path) -> bool {
     const ENOUGH: usize = 15_000;
     let sample = (0..256usize).step_by(32);
     let shards = sample.len();
@@ -1878,8 +1947,44 @@ mod tests {
         };
         fill(20);
         assert!(!shaders_prepared(temp.path()));
+        assert_eq!(shaders_state(temp.path()), "missing");
         fill(60);
         assert!(shaders_prepared(temp.path()));
+        assert_eq!(shaders_state(temp.path()), "outdated");
+        fs::write(temp.path().join(PREPARED_BY), "0123456789abcdef").unwrap();
+        assert_eq!(shaders_state(temp.path()), "outdated");
+        mark_shaders_prepared(temp.path()).unwrap();
+        assert_eq!(shaders_state(temp.path()), "ready");
+    }
+
+    #[test]
+    fn a_complete_load_is_known_by_the_engines_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = || complete_load_state(temp.path(), "32.0.1.2;abc");
+        assert_eq!(state(), "first");
+        fs::create_dir(temp.path().join("pipelines")).unwrap();
+        for (key, saved, expected) in [
+            ("32.0.1.2;abc", "done", "ready"),
+            ("32.0.1.2;abc", "partial", "partial"),
+            ("31.0.9.9;abc", "done", "driver"),
+            ("32.0.1.2;old", "done", "update"),
+            ("31.0.9.9;abc", "partial", "first"),
+            ("32.0.1.2;abc", "", "first"),
+        ] {
+            let note = format!("key={key}\r\nstate={saved}\r\nmade=1\r\ntotal=2\r\nseconds=3\r\n");
+            fs::write(temp.path().join("pipelines").join("full-preparation.txt"), note).unwrap();
+            assert_eq!(state(), expected, "{key} {saved}");
+        }
+
+        let shaders = temp.path().join("shader-replace");
+        fs::create_dir(&shaders).unwrap();
+        fs::write(shaders.join("a.dxil"), "1").unwrap();
+        let key = complete_load_key(Some(&shaders));
+        assert_eq!(key, complete_load_key(Some(&shaders)));
+        assert_eq!(key.split(';').count(), 4, "{key}");
+        assert_eq!(key.split(';').nth(1), Some(env!("VODKA_TRANSLATOR_ID")));
+        fs::write(shaders.join("a.dxil"), "2").unwrap();
+        assert_ne!(key, complete_load_key(Some(&shaders)));
     }
 
     #[test]

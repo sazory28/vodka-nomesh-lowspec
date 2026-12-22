@@ -159,7 +159,7 @@ test('the Play page keeps preparation results and cancellation available while t
   const render = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
   const state = {
     tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
-    renderQuickGraphicsInner: () => 'QUICK', renderSavesOffer: () => '', renderGetReady: () => '',
+    renderQuickGraphicsInner: () => 'QUICK', renderSavesOffer: () => '', renderGetReady: () => '', renderGameKeys: () => 'KEYS', renderLoadChoice: () => 'LOAD',
   }
   runInNewContext(ts.transpileModule(render.getText(), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
@@ -172,6 +172,7 @@ test('the Play page keeps preparation results and cancellation available while t
     const html = state.renderPlay()
     assert.equal(html.includes('SETUP'), !state.ready)
     assert.equal(html.includes('QUICK'), state.ready)
+    assert.equal(html.includes('KEYS'), state.ready)
     for (const id of ['shader-result', 'shader-drawer', 'shader-compile-limit', 'shader-cancel']) {
       assert.equal(html.split(`id="${id}"`).length, 2, id)
     }
@@ -760,7 +761,7 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 test('Updater: a failed download is not shown as a download in progress', async () => {
   // main.rs formats the context chain as "outer: cause" in its IPC reply.
   const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vodka-win64.zip'))
+  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading the release ZIP'))
   const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)
@@ -807,7 +808,7 @@ test('every updater progress line is shown in the selected language', async () =
       const sent = message.replace('{}', '0.7.1')
       assert.notEqual(backendText(sent), sent, code + ' shows the English line: ' + sent)
     }
-    assert.equal(backendText(restart), t('Updated to v{0} — restarting VODKA…', '0.7.1'), code)
+    assert.equal(backendText(restart), t('Updated to v{0} — restarting VODKA NoMesh LowSpec…', '0.7.1'), code)
   }
   await setLanguage('en', null)
 })
@@ -851,4 +852,23 @@ test('all 12 catalogs cover the live HAGS and controller stick messages', async 
     }
   }
   await setLanguage('en', null)
+})
+
+test('all 12 catalogs cover the update window', async () => {
+  for (const code of languages) {
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    for (const message of [
+      'Your saved games, settings and shader cache are kept.',
+      'Installed version: v{0}',
+      'Could not check for updates. Check your connection and try again.',
+      'The update was not installed. Your current version, saved games and settings are unchanged.',
+      'VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.',
+      'Check for updates',
+      'Update & Restart',
+      'VODKA NoMesh LowSpec v{0} is available',
+    ]) {
+      assert.ok(catalog[message]?.trim(), code + ' missing: ' + message)
+      assert.equal(catalog[message].includes('{0}'), message.includes('{0}'), code + ' ' + message)
+    }
+  }
 })

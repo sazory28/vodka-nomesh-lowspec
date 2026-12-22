@@ -47,7 +47,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{Sender, channel};
@@ -477,6 +477,19 @@ impl DiskIndex {
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
     }
+
+    /// Forgets every entry, and says how many there were.
+    fn clear(&self) -> usize {
+        self.0
+            .iter()
+            .map(|keys| {
+                let mut keys = keys.write().unwrap_or_else(|e| e.into_inner());
+                let n = keys.len();
+                keys.clear();
+                n
+            })
+            .sum()
+    }
 }
 
 static DISK_INDEX: OnceLock<DiskIndex> = OnceLock::new();
@@ -489,6 +502,36 @@ fn invalidate_indexed(name: &str) {
     if let (Some(dir), Some(key)) = (entries(), parse_hex(name)) {
         disk_index(dir).remove(&key);
     }
+}
+
+/// How many refusals of another code say the same as one for the driver.
+const REFUSALS_DISTRUST: u64 = 8;
+
+/// Whether the refusals so far, the last with `code`, say that the entries on
+/// disk are of another driver or adapter rather than one bad entry.
+fn refusals_are_the_drivers(code: windows::core::HRESULT, refusals: u64) -> bool {
+    // D3D12_ERROR_ADAPTER_NOT_FOUND, D3D12_ERROR_DRIVER_VERSION_MISMATCH
+    matches!(code.0 as u32, 0x887E_0001 | 0x887E_0002) || refusals >= REFUSALS_DISTRUST
+}
+
+/// A file's name does not say which driver made it. After a driver update a
+/// pipeline warmed for its blob alone was passed over for a file the host
+/// refuses, then compiled with a draw waiting for it. Once the host refuses
+/// the entries, none on disk counts as there until this run loads or writes
+/// it: warming tries each one, and compiles what is refused before the world.
+/// The files stay, and one the host still takes costs only its load.
+fn distrust_entries(code: windows::core::HRESULT, refusals: u64) {
+    static DISTRUSTED: AtomicBool = AtomicBool::new(false);
+    if !refusals_are_the_drivers(code, refusals) || DISTRUSTED.swap(true, Relaxed) {
+        return;
+    }
+    let Some(dir) = entries() else { return };
+    let entries = disk_index(dir).clear();
+    tracing::info!(
+        code = %format!("{:#x}", code.0 as u32),
+        entries,
+        "pipeline blobs: the host refuses entries of an earlier driver, each is tried again before it counts as ready"
+    );
 }
 
 thread_local! {
@@ -788,12 +831,13 @@ super::make::compiler_guard::driver_load(name, || create(Attempt { name, cached:
                 Err(e) if fatal_cached_pipeline_error(e.code()) => return Err(e),
                 Err(e) => {
                     invalidate_indexed(name);
-                    let first = {
+                    let (first, refusals) = {
                         let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
                         let first = refused.is_empty();
                         *refused.entry(e.code().0).or_default() += 1;
-                        first
+                        (first, refused.values().sum::<u64>())
                     };
+                    distrust_entries(e.code(), refusals);
                     if first {
                         tracing::debug!(
                             error = %e,
@@ -1242,6 +1286,16 @@ struct CacheSummary {
 
 /// The first drain may occur either before or after the render-phase fence.
 /// Report cumulative totals at both, without draining counters or flushing the writer.
+/// Blobs of this run that are not on disk though the host gave them, once
+/// the writers have had a minute for what is still queued.
+pub(super) fn lost() -> u64 {
+    let began = std::time::Instant::now();
+    while COUNTS.queue.load(Relaxed) != 0 && began.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    COUNTS.queue.load(Relaxed) + COUNTS.write_failed.load(Relaxed) + COUNTS.no_room.load(Relaxed)
+}
+
 pub(super) fn report_cache_reuse(checkpoint: &'static str) {
     let (shader_hits, shader_misses) = crate::shader_cache::counts();
     let summary = COUNTS.cache_summary(
@@ -1438,6 +1492,25 @@ mod tests {
             assert!(!skipped && !passed);
             assert_eq!(take_last_name().as_deref(), (kind != "compute").then_some("name"));
         }
+    }
+
+    #[test]
+    fn a_driver_refusal_distrusts_the_index_and_a_lone_bad_blob_does_not() {
+        let code = |c: u32| windows::core::HRESULT(c as i32);
+        assert!(refusals_are_the_drivers(code(0x887E_0002), 1));
+        assert!(refusals_are_the_drivers(code(0x887E_0001), 1));
+        assert!(!refusals_are_the_drivers(code(0x8007_0057), 1));
+        assert!(!refusals_are_the_drivers(code(0x8007_0057), REFUSALS_DISTRUST - 1));
+        assert!(refusals_are_the_drivers(code(0x8007_0057), REFUSALS_DISTRUST));
+
+        let index = DiskIndex(std::array::from_fn(|_| RwLock::new(HashSet::new())));
+        let keys = [[1u8; 16], [2u8; 16], [255u8; 16]];
+        keys.iter().for_each(|key| index.insert(*key));
+        assert_eq!(index.clear(), 3);
+        assert!(keys.iter().all(|key| !index.contains(key)));
+        // What this run writes counts again.
+        index.insert(keys[0]);
+        assert!(index.contains(&keys[0]));
     }
 
     #[test]

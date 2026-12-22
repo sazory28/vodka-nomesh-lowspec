@@ -831,13 +831,46 @@ mod replay_tests {
 /// of.
 pub(crate) fn quads() -> HashSet<String> {
     let Some(dir) = super::blobs::dir() else { return HashSet::new() };
-    read_keys(&dir.join(QUADS_FILE))
+    with_starter(read_keys(&dir.join(QUADS_FILE)), STARTER_QUADS)
 }
 
 /// The keys of the graphics pipelines actually drawn in earlier runs.
 pub(crate) fn drawn() -> HashSet<String> {
     let Some(dir) = super::blobs::dir() else { return HashSet::new() };
-    read_keys(&dir.join(DRAWN_FILE))
+    with_starter(read_keys(&dir.join(DRAWN_FILE)), STARTER_DRAWN)
+}
+
+/// The keys ([`super::make::key_of`]) of the graphics pipelines drawn, and
+/// drawn with a quad mask variant, in this port's own sessions. A new
+/// install has no history: each of these was made at its first draw, with
+/// the frame waiting, where a history has them made on the loading screen.
+/// A key is a hash of the title's shader hashes and state, so it holds on
+/// any card and PC. One the title never creates costs nothing, and a list
+/// holds no shader, no compiled code and nothing of the PC it came from.
+const STARTER_DRAWN: &str = include_str!("starter/drawn-pipelines.txt");
+const STARTER_QUADS: &str = include_str!("starter/quad-pipelines.txt");
+
+/// `own` with the starter's keys, unless `VODKA_RX_STARTER_LIST=0`.
+fn with_starter(mut own: HashSet<String>, starter: &str) -> HashSet<String> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("VODKA_RX_STARTER_LIST").map_or(true, |v| v.trim() != "0")) {
+        let had = own.len();
+        own.extend(read_key_lines(starter.as_bytes()));
+        tracing::info!(had, with_starter = own.len(), "pipelines: starter list joined to this PC's history");
+    }
+    own
+}
+
+#[test]
+fn the_starter_lists_hold_only_whole_sorted_keys_and_join_a_history() {
+    for list in [STARTER_DRAWN, STARTER_QUADS] {
+        let lines: Vec<&str> = list.lines().collect();
+        assert!(lines.len() > 100 && lines.is_sorted());
+        assert_eq!(read_key_lines(list.as_bytes()).len(), lines.len());
+    }
+    let own = HashSet::from(["0".repeat(32)]);
+    let joined = with_starter(own.clone(), STARTER_DRAWN);
+    assert!(joined.is_superset(&own) && joined.len() > own.len());
 }
 
 pub(crate) fn dispatched() -> HashSet<String> {

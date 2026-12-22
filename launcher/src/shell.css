@@ -1006,6 +1006,10 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   color: var(--fg);
 }
 
+.memory-fit small {
+  flex-basis: 100%;
+}
+
 .memory-bar {
   display: inline-flex;
   gap: 3px;
@@ -2025,3 +2029,21 @@ html[dir="rtl"] .quick-manual > summary .chevron {
 .version-picker p { color: var(--fg-subtle); line-height: 1.5; margin: 12px 0; }
 .version-picker .select-wrap { width: 100%; }
 .version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; justify-content: flex-end; }
+
+/* What a new version brings, before installing it. */
+.update-dialog { width: min(560px, 92vw); }
+.update-notes {
+  max-height: min(320px, 42vh);
+  overflow-y: auto;
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  background: var(--raise);
+}
+.update-notes p { margin: 0 0 8px; color: var(--fg); }
+.update-notes p:last-child { margin-bottom: 0; }
+.update-notes .note-heading { margin-top: 12px; font-weight: 700; }
+.update-notes .note-heading:first-child { margin-top: 0; }
+.update-notes .note-item { display: list-item; margin-inline-start: 18px; }
+.update-dialog .update-keep { display: flex; align-items: center; gap: 8px; color: var(--fg); }
+.update-keep svg { flex: none; width: 16px; height: 16px; color: var(--ok); }

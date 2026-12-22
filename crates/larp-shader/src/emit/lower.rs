@@ -14349,6 +14349,27 @@ impl<'a> Lower<'a> {
                 // Bits of the mask's low (high) half below this lane, plus src1:
                 // with an all-ones mask, the lane index.
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
+                // The number of the lane (all ones for the mask) in a pixel program of
+                // waves of 32, on a host that may run it in waves of 64 (AMD): the lane
+                // within its 32, never more than 31. Bounded at 32 instead, every lane of
+                // the upper half was lane 32, and the programs that pick a sample by it
+                // left the glass striped, four rows in eight. The same number as before on a
+                // host of waves of 32 or less. The high half has no lanes below on the
+                // console: src1 alone.
+                if self.x.native.stage == HwStage::Ps
+                    && !self.x.native.wave64
+                    && let Fields::Valu(v) = &inst.fields
+                    && matches!(v.src.first(), Some(&Operand::Const(193)))
+                {
+                    if name == "v_mbcnt_hi_u32_b32" {
+                        return Ok(b);
+                    }
+                    self.s.flags |= flags::WAVE_OPS;
+                    let (lane, k31) = (self.console_lane(), k(self, 31));
+                    let lane = self.s.m.bin(c, Bin::And, lane, k31);
+                    let n = self.s.m.bin(c, Bin::Add, lane, b);
+                    return Ok(n);
+                }
                 // Mesh lanes are the console's by construction; pixel and
                 // vertex lanes are the host's, as their masks are.
                 if self.mask_data == MaskData::Host {
@@ -18405,12 +18426,19 @@ pub(super) mod int_image_load_tests {
     /// writes them to its target, lowered on a host that is NVIDIA's (`nvidia`) or not: the
     /// stage and vendor go through [`super::user_zero_wanted`] as on a real host.
     fn lower_user_data_ps(nvidia: bool) -> super::Lowered {
+        lower_ps(nvidia, false, &[])
+    }
+
+    /// [`lower_user_data_ps`] with `body` between the moves and the export, for a console
+    /// program of waves of 64 (`wave64`) or 32.
+    fn lower_ps(nvidia: bool, wave64: bool, body: &[u32]) -> super::Lowered {
         // v_mov_b32 v4..v7, s0..s3; exp mrt0 v4, v5, v6, v7 done vm
         let mut words: Vec<u32> = (0..4u8).map(|i| vop1(0x001, 4 + i, i as u16)).collect();
+        words.extend_from_slice(body);
         words.extend_from_slice(&[0xF800_180F, 0x0706_0504, S_ENDPGM]);
         let native = NativeProgram {
             stage: HwStage::Ps,
-            wave64: false,
+            wave64,
             vgprs: 8,
             layout: vec![RootParam {
                 root: RootType::Constants,
@@ -18520,6 +18548,27 @@ pub(super) mod int_image_load_tests {
         super::TEST_HOST_NVIDIA.set(None);
         assert!(cs.user_data.iter().all(|u| u.root != zero), "{:?}", cs.user_data);
         assert!(cs.user_rows.iter().all(|&(_, z)| z.is_none()), "{:?}", cs.user_rows);
+    }
+
+    #[test]
+    fn a_pixel_lane_number_stays_in_the_consoles_wave_of_32() {
+        // v_mbcnt_lo / _hi_u32_b32 v4, -1, src1: on a host of waves of 64 the lanes 32 to 63
+        // were all lane 32 (the stripes in window glass on RDNA 1).
+        const LO: [u32; 2] = [0xD765_0004, 193 | 128 << 9];
+        const HI: [u32; 2] = [0xD766_0004, 193 | 260 << 9];
+        // v_and_b32 v4, 31, v4: nothing left for it to do.
+        let and = vop2(0x1B, 4, 4, 128 + 31);
+        for nvidia in [false, true] {
+            let dxil = |wave64: bool, body: &[u32]| lower_ps(nvidia, wave64, body).dxil;
+            let lane = dxil(false, &LO);
+            assert_ne!(lane, dxil(false, &[]), "the lane is used");
+            assert_eq!(lane, dxil(false, &[LO[0], LO[1], and]));
+            // The console has no lanes above 31 there: the high half adds nothing.
+            assert_eq!(lane, dxil(false, &[LO, HI].concat()));
+            // A program of waves of 64 keeps its own numbers, 0 to 63.
+            assert_ne!(lane, dxil(true, &LO));
+            assert_ne!(lane, dxil(true, &[LO, HI].concat()));
+        }
     }
 
     #[test]

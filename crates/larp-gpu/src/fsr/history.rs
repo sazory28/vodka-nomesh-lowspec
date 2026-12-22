@@ -17,6 +17,14 @@ pub(crate) fn frame_time(ms: f32) -> (f32, bool) {
     }
 }
 
+/// Frames that may pass between two dispatches before the kept picture is let
+/// go. The number is read where a list is recorded, by a thread of the title's
+/// that runs beside the one beginning frames: two dispatches in a row read it
+/// 0, 1 or 2 apart. Taken as a frame missed, a 2 threw the history away every
+/// few frames and every edge of the picture shimmered. A dispatch that really
+/// failed or was left out says so itself ([`History::invalidate`]).
+const FRAMES_APART: u64 = 8;
+
 #[derive(Default)]
 pub(crate) struct History {
     last: Option<([u32; 2], [u32; 2], u64)>,
@@ -33,11 +41,17 @@ impl History {
 
     pub(crate) fn reset(&self, render: [u32; 2], upscale: [u32; 2], frame: u64, requested: bool) -> bool {
         requested || self.last.is_none_or(|(old_render, old_upscale, old_frame)| {
-            let gap = frame != 0 && old_frame != 0 && (frame < old_frame || frame - old_frame > 1);
+            let gap = frame != 0 && old_frame != 0 && frame.abs_diff(old_frame) > FRAMES_APART;
             gap || old_upscale != upscale || old_render.into_iter().zip(render).any(|(old, new)| {
                 old.abs_diff(new) as u64 * 8 > u64::from(old.max(1))
             })
         })
+    }
+
+    /// Frames since the last picture kept, for the log.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn apart(&self, frame: u64) -> Option<i64> {
+        self.last.map(|(_, _, old)| frame as i64 - old as i64)
     }
 
     pub(crate) fn record(&mut self, render: [u32; 2], upscale: [u32; 2], frame: u64, succeeded: bool) {
@@ -95,8 +109,12 @@ mod tests {
         h.record(a, out, 10, true);
         assert!(!h.reset(a, out, 10, false));
         assert!(!h.reset(a, out, 11, false));
-        assert!(h.reset(a, out, 12, false));
-        assert!(h.reset(a, out, 9, false));
+        // The number read by another thread of the title's: no frame was missed.
+        assert!(!h.reset(a, out, 12, false));
+        assert!(!h.reset(a, out, 9, false));
+        assert!(!h.reset(a, out, 18, false));
+        assert!(h.reset(a, out, 19, false));
+        assert!(h.reset(a, out, 1, false));
         assert!(!h.reset(a, out, 0, false));
         assert!(!h.reset([976, 544], out, 11, false));
         assert!(h.reset(b, out, 11, false));

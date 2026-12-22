@@ -31,6 +31,7 @@ function fixture() {
     updateChrome() {}, drawUpdateUi() {}, colorSaveTimer: undefined, bindingsSaveTimer: undefined,
     settingFlushTimer: undefined, configQueue: Promise.resolve(), settingsQueue: Promise.resolve(),
     bindingsQueue: Promise.resolve(), lastSaveFailure: null, flushSettingWrites() {},
+    updateInfo: undefined, localStorage: { setItem() {}, removeItem() {} }, UPDATED_TO: 'fixture',
     structuredClone, savingCount: 0, updateSyncPill() {},
     invoke(command, args) {
       const request = Promise.withResolvers()
@@ -144,7 +145,8 @@ test('approval pins the selected tag across a concurrent latest check and waits 
   await tick()
   assert.equal(s.updateInstalling, false)
   assert.equal(s.updateProgress, undefined)
-  assert.deepEqual(s.notices, ['fixture install failed'])
+  assert.equal(s.notices.length, 1)
+  assert.match(s.notices[0], /unchanged[^]*fixture install failed$/)
   const forward = s.installUpdate()
   await tick()
   assert.equal(s.requests[3].args.version, null)
@@ -245,4 +247,24 @@ test('rollback drains nested writes and ignores late path validation and stale p
   await choosing
   assert.equal(s.requests.length, 2)
   assert.equal(s.config.paths.larpExe, core)
+})
+
+test('a partly restored update never claims that nothing changed', async () => {
+  const s = fixture()
+  const install = s.installUpdate()
+  await tick()
+  s.requests[0].reject('x. Could not restore all files: a -> b. Backups retained in c')
+  await install
+  assert.match(s.notices[0], /^x\. Could not restore/)
+})
+
+test('a failed check is silent at startup and clear when requested', async () => {
+  const s = fixture()
+  for (const manual of [false, true]) {
+    const check = s.checkForUpdates(manual)
+    s.requests.at(-1).reject('dns error')
+    await check
+    assert.equal(s.updateChecking, false)
+  }
+  assert.deepEqual(s.notices, ['Could not check for updates. Check your connection and try again.'])
 })

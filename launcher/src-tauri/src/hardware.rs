@@ -32,10 +32,40 @@ pub struct Hardware {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_adapters: Vec<AdditionalAdapter>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub physical_cores: Option<usize>,
     pub logical_cores: usize,
     ram_bytes: Option<u64>,
     os: String,
+}
+
+/// Which cards take the grouped geometry path on their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupedMesh {
+    /// Played and measured on this card.
+    Tested,
+    /// Emulates mesh shaders and has the memory, but was not tried: a GPU failure turns it off.
+    Untested,
+    /// Has mesh shaders of its own, too little memory, or is not known.
+    No,
+}
+
+impl Hardware {
+    pub fn grouped_mesh(&self) -> GroupedMesh {
+        let name = self.gpu.as_deref().unwrap_or_default();
+        // 5.5 GB: what a 6 GB card reports at least. The path takes more memory than the old one.
+        if self.mesh_shaders == Some(true) || self.vram_bytes.is_none_or(|bytes| bytes < (11 << 30) / 2) {
+            return GroupedMesh::No;
+        }
+        let any = |models: &[&str]| models.iter().any(|model| name.contains(model));
+        match self.vendor_id {
+            Some(0x1002) if any(&["RX 5600 XT"]) => GroupedMesh::Tested,
+            Some(0x1002) if any(&["RX 5600", "RX 5700"]) => GroupedMesh::Untested,
+            Some(0x10de) if any(&["GTX 1060", "GTX 1070", "GTX 1080"]) => GroupedMesh::Untested,
+            _ => GroupedMesh::No,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -251,6 +281,34 @@ pub(crate) fn adapters() -> Vec<Adapter> {
     }
 }
 
+/// The processor's name as Windows shows it ("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz").
+#[cfg(windows)]
+fn cpu_name() -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+
+    let mut data = [0u16; 128];
+    let mut size = size_of_val(&data) as u32;
+    // SAFETY: size is the writable byte capacity of the UTF-16 buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
+            w!("ProcessorNameString"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let len = data.iter().position(|c| *c == 0).unwrap_or(data.len());
+    let name = String::from_utf16_lossy(&data[..len]).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 #[cfg(windows)]
 fn total_ram() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -287,6 +345,7 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
         driver,
         driver_version,
         additional_adapters,
+        cpu: cpu_name(),
         physical_cores: physical_core_count(),
         ram_bytes: total_ram(),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
@@ -353,6 +412,7 @@ pub fn detect() -> Hardware {
         driver: None,
         driver_version: None,
         additional_adapters: Vec::new(),
+        cpu: None,
         physical_cores: None,
         ram_bytes: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
@@ -391,6 +451,37 @@ mod tests {
             let (label, full) = driver_versions(&card(0x10de, Some(umd)));
             assert_eq!(label.as_deref(), Some(expected));
             assert_eq!(full.unwrap(), format!("32.0.{c}.{d} (NVIDIA {expected})"));
+        }
+    }
+
+    #[test]
+    fn grouped_mesh_goes_to_cards_that_emulate_it_and_have_the_memory() {
+        let hw = |name: &str, vendor, vram_gb: usize, mesh| {
+            let mut adapter = card(vendor, None);
+            adapter.gpu = name.into();
+            adapter.vram = vram_gb << 30;
+            adapter.mesh_shaders = mesh;
+            describe(vec![adapter], String::new()).grouped_mesh()
+        };
+        assert_eq!(hw("AMD Radeon RX 5600 XT", 0x1002, 6, Some(false)), GroupedMesh::Tested);
+        for (name, vendor, vram) in [
+            ("AMD Radeon RX 5700", 0x1002, 8),
+            ("AMD Radeon RX 5700 XT", 0x1002, 8),
+            ("NVIDIA GeForce GTX 1060 6GB", 0x10de, 6),
+            ("NVIDIA GeForce GTX 1070 Ti", 0x10de, 8),
+            ("NVIDIA GeForce GTX 1080 Ti", 0x10de, 11),
+        ] {
+            assert_eq!(hw(name, vendor, vram, Some(false)), GroupedMesh::Untested, "{name}");
+        }
+        for (name, vendor, vram, mesh) in [
+            ("NVIDIA GeForce GTX 1060 3GB", 0x10de, 3, false),
+            ("NVIDIA GeForce GTX 1050 Ti", 0x10de, 4, false),
+            ("AMD Radeon RX 5500 XT", 0x1002, 4, false),
+            ("AMD Radeon RX 6600", 0x1002, 8, true),
+            ("NVIDIA GeForce RTX 2060", 0x10de, 6, true),
+            ("AMD Radeon RX 580", 0x1002, 8, false),
+        ] {
+            assert_eq!(hw(name, vendor, vram, Some(mesh)), GroupedMesh::No, "{name}");
         }
     }
 
@@ -438,5 +529,6 @@ mod tests {
         assert!(hw.additional_adapters[1].driver_version.is_none());
         let empty = describe(vec![], "Windows".into());
         assert!(empty.gpu.is_none() && empty.driver_version.is_none());
+        assert!(empty.cpu.is_some_and(|name| !name.contains('\0')));
     }
 }

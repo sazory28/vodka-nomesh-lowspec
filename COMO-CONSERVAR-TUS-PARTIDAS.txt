@@ -1,0 +1,90 @@
+(English below)
+
+COMO CONSERVAR TUS PARTIDAS AL CAMBIAR DE VERSION
+=================================================
+
+TUS PARTIDAS NO SE BORRAN. Estan en la carpeta "data" que hay junto al
+launcher de tu version anterior. Si abres la version nueva y no aparecen,
+es porque la extrajiste en otra carpeta.
+
+NO BORRES LA CARPETA ANTIGUA hasta ver tus partidas en la nueva.
+
+
+LO MAS FACIL: DESDE EL LAUNCHER
+-------------------------------
+1. Cierra el juego.
+2. Abre el vodka-launcher.exe nuevo.
+3. Si ves "Encontramos tus partidas anteriores", pulsa "Traer mis partidas".
+
+Si no aparece el aviso:
+1. Entra en "Configuracion del PC" y baja hasta "Recupera tus partidas
+   anteriores".
+2. Pulsa "Elegir carpeta" y selecciona tu carpeta antigua de VODKA.
+3. Pulsa "Importar partidas".
+
+Se copian: la carpeta antigua queda igual. Si ya tenias partidas en la
+version nueva, antes se guarda una copia de ellas.
+
+
+A MANO
+------
+1. Cierra el juego y el launcher.
+2. Copia la carpeta "data" de tu version anterior.
+3. Pegala junto al vodka-launcher.exe nuevo. Si ya hay una carpeta "data"
+   con partidas que quieres conservar, cambiale antes el nombre.
+
+
+SI ACTUALIZAS ENCIMA DE TU CARPETA DE SIEMPRE
+---------------------------------------------
+No tienes que hacer nada: el ZIP no trae carpeta "data" y no toca la tuya.
+
+
+COPIA DE SEGURIDAD
+------------------
+Las partidas estan en:  data\7952987A\saves
+Copia la carpeta "data" a otro sitio de vez en cuando.
+
+
+=================================================
+ENGLISH - HOW TO KEEP YOUR SAVES
+=================================================
+
+YOUR SAVES ARE NOT DELETED. They are in the "data" folder next to the
+launcher of your previous version. If you open the new version and they are
+missing, it is because you extracted it to another folder.
+
+DO NOT DELETE THE OLD FOLDER until you see your saves in the new one.
+
+
+THE EASY WAY: FROM THE LAUNCHER
+-------------------------------
+1. Close the game.
+2. Open the new vodka-launcher.exe.
+3. If you see "We found your earlier saves", press "Bring my saves".
+
+If the notice does not appear:
+1. Open "PC Setup" and scroll down to "Recover your earlier saves".
+2. Press "Pick folder" and select your old VODKA folder.
+3. Press "Import saves".
+
+They are copied: the old folder stays the same. If the new version already
+had saves, a copy of them is kept first.
+
+
+BY HAND
+-------
+1. Close the game and the launcher.
+2. Copy the "data" folder of your previous version.
+3. Paste it next to the new vodka-launcher.exe. If there is already a "data"
+   folder with saves you want to keep, rename it first.
+
+
+IF YOU UPDATE OVER YOUR USUAL FOLDER
+------------------------------------
+Nothing to do: the ZIP has no "data" folder and does not touch yours.
+
+
+BACKUP
+------
+The saves are in:  data\7952987A\saves
+Copy the "data" folder somewhere else from time to time.

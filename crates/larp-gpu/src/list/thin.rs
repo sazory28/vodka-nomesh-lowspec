@@ -169,10 +169,61 @@ unsafe fn com_release(ptr: This) {
     release(ptr);
 }
 
-fn release_refs(refs: Vec<usize>) {
+fn release_refs(refs: impl IntoIterator<Item = usize>) {
     for ptr in refs {
         // SAFETY: every entry came from `Front::retain`, which called `com_add_ref`.
         unsafe { com_release(ptr as This) };
+    }
+}
+
+const RETAIN_SLOTS: usize = 32;
+
+/// Non-owning membership index. Pins move to Inner at each handover and
+/// cannot be released while the front is still open. Never evict a key:
+/// a collision or overflow must not acquire a second pin.
+#[derive(Default)]
+struct Retained {
+    slots: [usize; RETAIN_SLOTS],
+    overflow: Option<Box<crate::host::FastSet<usize>>>,
+    overflow_active: bool,
+}
+
+impl Retained {
+    #[inline]
+    fn insert(&mut self, addr: usize) -> bool {
+        debug_assert_ne!(addr, 0);
+        if self.overflow_active {
+            return self.overflow.as_mut().expect("active overflow set").insert(addr);
+        }
+        let start = addr >> 5;
+        for i in 0..RETAIN_SLOTS {
+            let slot = &mut self.slots[(start + i) & (RETAIN_SLOTS - 1)];
+            if *slot == addr {
+                return false;
+            }
+            if *slot == 0 {
+                *slot = addr;
+                return true;
+            }
+        }
+        let set = self.overflow.get_or_insert_with(|| Box::new(crate::host::FastSet::default()));
+        set.clear();
+        set.extend(self.slots);
+        set.insert(addr);
+        self.overflow_active = true;
+        true
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.slots = [0; RETAIN_SLOTS];
+        self.overflow_active = false;
+        if let Some(set) = &mut self.overflow {
+            set.clear();
+            if set.capacity() > 512 {
+                self.overflow = None;
+            }
+        }
     }
 }
 
@@ -186,9 +237,7 @@ pub(super) struct Front {
     /// by `words` that have been `AddRef`d on the title thread and will move
     /// into [`Recording`]'s `inner.refs` at [`Self::hand_over`].
     refs: Vec<usize>,
-    /// Last object retained for this recording (avoids redundant atomics on
-    /// repeated binds of the same PSO/heap).
-    last_ref: usize,
+    retained: Retained,
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -212,13 +261,20 @@ impl Front {
             return;
         }
         let addr = ptr as usize;
-        if addr == self.last_ref {
+        if !self.retained.insert(addr) {
             return;
         }
         // SAFETY: title is actively passing this COM pointer into a list call.
         unsafe { com_add_ref(ptr) };
         self.refs.push(addr);
-        self.last_ref = addr;
+    }
+
+    fn clear_refs(&mut self) {
+        self.retained.clear();
+        release_refs(self.refs.drain(..));
+        if self.refs.capacity() > 512 {
+            self.refs = Vec::new();
+        }
     }
 
     /// Lets go of the recording there is: one never submitted is not run
@@ -241,11 +297,7 @@ impl Front {
             }
         }
         self.words.clear();
-        self.last_ref = 0;
-        let refs = std::mem::take(&mut self.refs);
-        if !refs.is_empty() {
-            release_refs(refs);
-        }
+        self.clear_refs();
     }
 
     /// Begins a recording, with `pipeline` bound.
@@ -302,14 +354,13 @@ impl Front {
         }
         let fresh = take_word_buf();
         let words = std::mem::replace(&mut self.words, fresh);
-        let refs = std::mem::take(&mut self.refs);
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push(words);
             inner.advance(&recording.handed);
-            if !refs.is_empty() {
-                inner.refs.extend(refs);
-            }
+            // Keep the front's allocation warm. Membership spans chunks,
+            // including pins that are now owned by the translator.
+            inner.refs.append(&mut self.refs);
             let newly_scheduled = !std::mem::replace(&mut inner.scheduled, true);
             if newly_scheduled && let Some(t) = inner.trace_mut() {
                 t.queued = Some(std::time::Instant::now());
@@ -339,6 +390,7 @@ impl Front {
         self.put(CLOSE, &[]);
         self.closed = true;
         self.hand_over();
+        self.clear_refs();
     }
 }
 
@@ -870,10 +922,7 @@ impl Drop for Recording {
         }
         // A partial recording can still refer to its words while close flushes it.
         give_back(inner.take_all());
-        let refs = std::mem::take(&mut inner.refs);
-        if !refs.is_empty() {
-            release_refs(refs);
-        }
+        release_refs(inner.refs.drain(..));
     }
 }
 
@@ -2651,5 +2700,67 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(dropped.load(Ordering::SeqCst), "pinned COM object must be released when recording ends");
+    }
+
+    #[test]
+    fn retained_deduplicates_across_collisions_overflow_and_handover() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        #[repr(C, align(1024))]
+        struct Counted {
+            object: Object,
+            adds: AtomicUsize,
+            releases: AtomicUsize,
+        }
+        impl Counted {
+            fn new() -> Self {
+                extern "system" fn add(ptr: This) -> u32 {
+                    unsafe { &*ptr.cast::<Counted>() }.adds.fetch_add(1, Relaxed);
+                    object::add_ref(ptr)
+                }
+                extern "system" fn release(ptr: This) -> u32 {
+                    unsafe { &*ptr.cast::<Counted>() }.releases.fetch_add(1, Relaxed);
+                    object::release(ptr)
+                }
+                static TABLE: Table<3> = Table([std::ptr::null(), add as *const (), release as *const ()]);
+                Self { object: Object::new(&TABLE), adds: 0.into(), releases: 0.into() }
+            }
+            fn check(&self, adds: usize, releases: usize) {
+                assert_eq!((self.adds.load(Relaxed), self.releases.load(Relaxed)), (adds, releases));
+            }
+        }
+
+        let objects: Vec<_> = (0..65).map(|_| Counted::new()).collect();
+        let mut front = super::Front::default();
+        front.begin(0, std::ptr::null());
+        let recording = front.recording.clone().unwrap();
+        super::held(&recording.inner).scheduled = true;
+        for object in &objects[..super::RETAIN_SLOTS] {
+            front.retain(&object.object);
+            front.retain(&objects[0].object);
+        }
+        assert!(front.retained.overflow.is_none());
+        let buffer = front.refs.as_ptr();
+        front.hand_over();
+        assert!(front.refs.is_empty());
+        assert_eq!(front.refs.as_ptr(), buffer);
+        assert_eq!(super::held(&recording.inner).refs.len(), super::RETAIN_SLOTS);
+        for object in objects.iter().rev().chain(&objects) {
+            front.retain(&object.object);
+        }
+        assert!(front.retained.overflow_active && front.retained.overflow.is_some());
+        front.close();
+        assert!(
+            !front.retained.overflow_active
+                && front.retained.overflow.as_ref().is_some_and(|set| set.is_empty())
+                && front.retained.slots == [0; super::RETAIN_SLOTS]
+        );
+        for object in &objects {
+            object.check(1, 0);
+        }
+        drop(front);
+        drop(recording);
+        for object in &objects {
+            object.check(1, 1);
+        }
     }
 }

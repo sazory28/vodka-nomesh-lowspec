@@ -183,6 +183,9 @@ pub struct Subrender {
     pub rank_bounds: [Site; 3],
     /// `mov byte [g_rdev_async_compute_enabled_q], 1`.
     pub async_compute: Site,
+    /// `mov eax, passes`, run once as the title starts: the kinds of work, a bit each, that
+    /// go to its async compute queue. A kind left out runs on the graphics queue.
+    pub async_passes: Site,
     pub async_queue: AsyncQueue,
     /// `mov byte [mask], 0x1F`: a bit for each recording thread's context,
     /// which takes its "queue slot" (`ctx+0x12300`) from this mask when it
@@ -245,6 +248,7 @@ pub(crate) const SUBRENDER: Subrender = Subrender {
         Site { rva: 0x4DE_B657, old: &[0x48, 0x83, 0xF8, 0x04] },
     ],
     async_compute: Site { rva: 0x19F_4F78, old: &[0xC6, 0x05, 0xDA, 0xE9, 0xF4, 0x08, 0x01] },
+    async_passes: Site { rva: 0x1CA_31F0, old: &[0xB8, 0x4F, 0xDE, 0x00, 0x00] },
     context_slots: Site { rva: 0x247_0CE4, old: &[0xC6, 0x05, 0x91, 0xCE, 0x16, 0x05, 0x1F] },
     track_slots: [
         Site { rva: 0x4DB_D74D, old: &[0x4D, 0x8B, 0x64, 0xFD, 0x00] },

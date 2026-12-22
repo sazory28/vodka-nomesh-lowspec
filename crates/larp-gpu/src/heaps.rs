@@ -83,7 +83,20 @@ pub(crate) const FIXED_TILE_HEAP: u64 = 4 << 20;
 const GEOMETRY_CHUNK: u64 = crate::pieces::CHUNK;
 
 fn geometry_heap_size(tight: bool) -> u64 {
+    // A heap a chunk: in heaps of 4 MiB what the small chunks gave back
+    // stayed free in the heaps (83 MB of the 112, a 36 minute drive).
+    if crate::pieces::compact() {
+        return crate::pieces::chunk();
+    }
     GEOMETRY_CHUNK * if tight { 4 } else { 8 }
+}
+
+/// Empty heaps of one chunk kept for the next pieces.
+const COMPACT_SPARES: usize = 16;
+
+/// The bytes of the streamed geometry's heaps, and those free in them.
+pub(crate) fn geometry_heaps() -> (u64, u64) {
+    pools()[Kind::CardGeometryTiles as usize].heaps.iter().flatten().fold((0, 0), |(a, b), h| (a + h.size, b + h.free_bytes))
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -542,6 +555,14 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         if retain && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= UPLOAD_LIMIT {
             return;
         }
+        // Heaps of one chunk: a few stay for the next pieces (making one
+        // takes about half a millisecond); idle ones go with the spares.
+        if kind == Kind::CardGeometryTiles
+            && crate::pieces::compact()
+            && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= COMPACT_SPARES
+        {
+            return;
+        }
         if pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)) {
             pool.heaps[heap].take()
         } else {
@@ -688,13 +709,56 @@ mod tests {
         assert_eq!(fixed_kind(Kind::Upload, crate::hostmem::Pool::RayTracing, 1 << 20), Kind::Upload);
     }
 
+    /// What a heap a chunk costs to make, against heaps of 4 MiB.
+    #[test]
+    #[ignore = "a measurement; requires a D3D12 device"]
+    fn benchmark_small_geometry_heaps() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: create the default device with a live output slot.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12 device");
+        let device = device.expect("device");
+        for round in 0..3 {
+            for (mb, n) in [(1u64, 512usize), (4, 128)] {
+                let desc = D3D12_HEAP_DESC {
+                    SizeInBytes: mb << 20,
+                    Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    Alignment: 0,
+                    Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                };
+                let mut each = Vec::new();
+                let mut heaps = Vec::new();
+                for _ in 0..n {
+                    let began = std::time::Instant::now();
+                    let mut heap: Option<ID3D12Heap> = None;
+                    // SAFETY: plain creation.
+                    unsafe { device.CreateHeap(&desc, &mut heap) }.expect("heap");
+                    each.push(began.elapsed().as_micros() as u64);
+                    heaps.push(heap);
+                }
+                let began = std::time::Instant::now();
+                drop(heaps);
+                let ended = began.elapsed().as_micros() as u64 / n as u64;
+                each.sort_unstable();
+                eprintln!(
+                    "round {round}: {n} heaps of {mb} MiB: total {} us, median {}, p99 {}, longest {}, release {ended} each",
+                    each.iter().sum::<u64>(), each[n / 2], each[n * 99 / 100], each[n - 1]
+                );
+            }
+        }
+    }
+
     #[test]
     fn geometry_tiles_use_dedicated_fixed_heap_kind() {
         use crate::hostmem::Pool::Geometry;
-        let kind = fixed_kind(Kind::Card, Geometry, 4 << 20);
+        let kind = fixed_kind(Kind::Card, Geometry, crate::pieces::chunk());
         assert_eq!(kind, Kind::CardGeometryTiles);
         assert!(CARD_KINDS.contains(&kind));
         assert!(matches!(kind.place(), crate::hostmem::Place::Card));
+        if crate::pieces::compact() {
+            assert_eq!(geometry_heap_size(true), crate::pieces::chunk());
+            return;
+        }
         assert_eq!(geometry_heap_size(true), 16 << 20);
         assert_eq!(geometry_heap_size(false), 32 << 20);
         assert_eq!(selected_heap_size(kind, || SMALL_CARD_HEAP, Some(HEAP)), 16 << 20);
@@ -984,7 +1048,7 @@ fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
         Kind::Card if matches!(pool, crate::hostmem::Pool::RayTracing) && len <= FIXED_TILE_HEAP => {
             Kind::CardTilesFixed
         }
-        Kind::Card if matches!(pool, crate::hostmem::Pool::Geometry) && len == GEOMETRY_CHUNK => {
+        Kind::Card if matches!(pool, crate::hostmem::Pool::Geometry) && len == crate::pieces::chunk() => {
             Kind::CardGeometryTiles
         }
         kind => kind,

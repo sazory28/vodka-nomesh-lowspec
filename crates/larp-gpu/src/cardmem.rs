@@ -368,16 +368,23 @@ fn stream_target(f: Figures, pct: u64) -> u64 {
     f.target().min(f.budget.saturating_sub(margin))
 }
 
+/// Grace band above `f.budget` before escalating from far/mid thinning (`CARD_OVER_MOST = 2`)
+/// to emergency near-band thinning (`MOST_PRESSURE = 4`) when the streaming pool has zero
+/// refusals: absorbs transient DXGI budget dips from background desktop apps on 6 GB GPUs
+/// without crushing nearby cars, roads, and peds (band 3) while driving fast.
+const BUDGET_OVERRUN_GRACE: u64 = 128 << 20;
+
 fn card_pressure_limit(f: Figures, pct: u64) -> u32 {
     if f.budget == 0 {
         0
     } else if pct == 0 {
         if f.used > f.target() { CARD_OVER_MOST } else { 0 }
-    } else if f.used >= f.budget {
+    } else if f.used >= f.budget.saturating_add(BUDGET_OVERRUN_GRACE) {
         MOST_PRESSURE
     } else if f.used >= stream_target(f, pct) {
-        // Thin only far/mid bands above stream_target while still under budget
-        // so nearby cars and peds (band 3) stay sharp when driving fast.
+        // Thin only far/mid bands above stream_target (and during minor transient DXGI dips
+        // up to BUDGET_OVERRUN_GRACE with zero pool refusals) so nearby cars and peds (band 3)
+        // stay sharp when driving fast.
         CARD_OVER_MOST
     } else {
         0
@@ -1182,7 +1189,9 @@ mod tests {
             assert_eq!(card_pressure_limit(f(target - 1), 5), 0);
             assert_eq!(card_pressure_limit(f(target), 5), CARD_OVER_MOST);
             assert_eq!(card_pressure_limit(f(budget * mb - 1), 5), CARD_OVER_MOST);
-            assert_eq!(card_pressure_limit(f(budget * mb), 5), MOST_PRESSURE);
+            assert_eq!(card_pressure_limit(f(budget * mb), 5), CARD_OVER_MOST);
+            assert_eq!(card_pressure_limit(f(budget * mb + BUDGET_OVERRUN_GRACE - 1), 5), CARD_OVER_MOST);
+            assert_eq!(card_pressure_limit(f(budget * mb + BUDGET_OVERRUN_GRACE), 5), MOST_PRESSURE);
             assert_eq!(card_pressure_limit(f(budget * mb), 0), CARD_OVER_MOST);
             assert_eq!(stream_target(f(0), 0), f(0).target());
         }

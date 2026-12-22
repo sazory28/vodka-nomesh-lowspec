@@ -1,11 +1,12 @@
 # Third-Party Notices & Credits / Avisos de Terceros y Créditos
 
-**Vodka NoMesh LowSpec v1.4.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
+**Vodka NoMesh LowSpec v1.5.0** is an open-source, GPLv3-licensed community fork built for 4–8 GB VRAM GPUs and GPUs without hardware Mesh Shaders (both AMD Radeon RX and NVIDIA GeForce GTX/RTX).
 
 ## Upstream Projects
 
 1. **VODKA** (`skuza-oss/vodka`) — GNU General Public License v3.0 (GPL-3.0).
    - Core runtime, official Tauri launcher architecture, UI design, settings/keybind editors, PC Setup, Mods manager, Runtime verifier, selective `v0.7.2–v0.7.7` improvements (`v1.1.0`), and selective `v0.7.8–v0.9.0` backports (`v1.4.0`: `#3040` fast VRAM pressure recovery, `#4932` hair grey-flash fix at 30 FPS, `#4057` local shadow `/9` normalization, native 3-buffer swapchain, `#2566` opt-in Smooth Frame Pacing, `00000000 -> 7952987A` / zero-SCID save recovery, `#4696`/`#3461`/`#4803`/`#4882`/`#1428` stability & memory fixes, `#4972` maximized taskbar clamp, `#4893` invalid settings repair, and `#3862` optional `Walk` key).
+   - `v1.5.0`: five pixel shader replacements (`43e24028d4a1faef`, `43fc2af1f70920f1`, `456f02b52910aabc`, `64ea0f3428db6a24`, `6539386abadf88c7`), adjacent command list coalescing (`#4089`), the texture event filter (`#4088`) and the NVIDIA native mesh guard (`#2811`).
 2. **VODKA NoMesh / `vodka-legacy` / `larp-nomesh-patch`** (`cgz12345/larp-nomesh-patch`, `cgz12345/vodka-legacy`) — GNU General Public License v3.0 (GPL-3.0).
    - Mesh Shader compute emulation (`mesh_emu`), NoMesh shader variants, non-RT ambient GI, Windows AMD RDNA1/NoMesh compatibility base (`v0.8.6`), selective `v0.8.7–v0.8.8` backports, and `v1.4.0` GPU compute shaders (`CS_Gather_Classified_17/_1/_16/_0`, `CS_MatMul*`) plus `RUNTIME_ONLY` async texture upload / scoped copy barrier / adaptive indirect split optimizations.
 3. **LARP** (`larpcity/larp`) — Original Xbox Scarlett compatibility runtime base.

@@ -134,6 +134,28 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 pub(crate) const CHUNK: u64 = 4 << 20;
+/// The same with [`compact`]: less memory held around few live pieces, for
+/// more mappings.
+const COMPACT_CHUNK: u64 = 1 << 20;
+
+/// `VODKA_RX_GEOMETRY_COMPACT=1` (off unless set): the large buffers' memory
+/// follows their pieces in steps of [`COMPACT_CHUNK`], in heaps of 4 MiB, and
+/// a piece goes first where its chunks have memory already.
+pub(crate) fn compact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VODKA_RX_GEOMETRY_COMPACT").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(chunk = COMPACT_CHUNK, "RX lab: streamed geometry's memory kept compact (VODKA_RX_GEOMETRY_COMPACT)");
+        }
+        on
+    })
+}
+
+/// The chunk of the large buffers made in this run.
+pub(crate) fn chunk() -> u64 {
+    if compact() { COMPACT_CHUNK } else { CHUNK }
+}
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -397,7 +419,7 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
@@ -458,11 +480,32 @@ impl State {
         }
         let n = (len / UNIT) as u32;
         let mut found = None;
-        for (&slot, b) in &mut self.buffers {
-            let Some(free) = b.free.as_mut() else { continue };
-            if let Some(first) = take_units(free, n) {
+        if compact() {
+            let mut best: Option<(u32, u32, u32)> = None;
+            for (&slot, b) in &self.buffers {
+                let (Some(free), Some(sparse)) = (b.free.as_ref(), b.sparse.as_ref()) else { continue };
+                let Some((cost, first)) = cheapest(free, n, (chunk() / UNIT) as u32, &sparse.held_chunks()) else { continue };
+                if best.is_none_or(|(c, ..)| cost < c) {
+                    best = Some((cost, slot, first));
+                }
+                if cost == 0 {
+                    break;
+                }
+            }
+            if let Some((_, slot, first)) = best
+                && let Some(free) = self.buffers.get_mut(&slot).and_then(|b| b.free.as_mut())
+                && take_at(free, first, n)
+            {
                 found = Some((slot, first));
-                break;
+            }
+        }
+        if found.is_none() {
+            for (&slot, b) in &mut self.buffers {
+                let Some(free) = b.free.as_mut() else { continue };
+                if let Some(first) = take_units(free, n) {
+                    found = Some((slot, first));
+                    break;
+                }
             }
         }
         let (slot, first) = match found {
@@ -611,6 +654,158 @@ fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
         free.insert(first + n, len - n);
     }
     Some(first)
+}
+
+/// Where `n` units go with the fewest chunks (of `per` units) that have no
+/// memory yet, by `held`: that count and the first unit. Tried at both ends
+/// of every free run that has room; the lowest of equals.
+fn cheapest(free: &BTreeMap<u32, u32>, n: u32, per: u32, held: &[bool]) -> Option<(u32, u32)> {
+    let cost = |at: u32| {
+        let last = (at + n.max(1) - 1) / per;
+        (at / per..=last).filter(|&c| !held.get(c as usize).copied().unwrap_or(false)).count() as u32
+    };
+    let mut best: Option<(u32, u32)> = None;
+    for (&first, &len) in free {
+        if len < n {
+            continue;
+        }
+        for at in [first, first + len - n] {
+            let c = cost(at);
+            if best.is_none_or(|(b, _)| c < b) {
+                best = Some((c, at));
+            }
+            if c == 0 {
+                return best;
+            }
+        }
+    }
+    best
+}
+
+/// Takes units `[at, at + n)` out of the free run that holds them.
+fn take_at(free: &mut BTreeMap<u32, u32>, at: u32, n: u32) -> bool {
+    let Some((&first, &len)) = free.range(..=at).next_back() else { return false };
+    if at + n > first + len {
+        return false;
+    }
+    free.remove(&first);
+    if at > first {
+        free.insert(first, at - first);
+    }
+    if first + len > at + n {
+        free.insert(at + n, first + len - at - n);
+    }
+    true
+}
+
+/// `VODKA_RX_GEOMETRY_WATCH=1`: a line every 20 s with what the live pieces
+/// take against the memory held for them. Called with every frame line.
+pub(crate) fn watch() {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static NEXT_US: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_us();
+    if !*ON.get_or_init(|| std::env::var("VODKA_RX_GEOMETRY_WATCH").is_ok_and(|v| v.trim() == "1"))
+        || now < NEXT_US.load(Relaxed)
+    {
+        return;
+    }
+    NEXT_US.store(now + 20_000_000, Relaxed);
+    const STEPS: [u64; 3] = [256 << 10, 1 << 20, 4 << 20];
+    let (mut live, mut own, mut on, mut next) = (0u64, 0u64, [0u64; 3], [0u64; 3]);
+    let (count, large, resting) = {
+        let g = state();
+        let Some(s) = g.as_ref() else { return };
+        for (&address, p) in &s.pieces {
+            if p.span.is_none() {
+                own += p.len;
+                continue;
+            }
+            live += p.len;
+            for (i, step) in STEPS.iter().enumerate() {
+                let first = (address / step).max(next[i]);
+                let end = (address + p.len).div_ceil(*step);
+                if end > first {
+                    on[i] += (end - first) * step;
+                    next[i] = end;
+                }
+            }
+        }
+        (s.pieces.len(), s.buffers.values().filter(|b| b.sparse.is_some()).count(), s.resting.len())
+    };
+    let (heaps, heap_free) = crate::heaps::geometry_heaps();
+    tracing::info!(
+        compact = compact(),
+        count,
+        large,
+        resting,
+        live_mb = live >> 20,
+        own_mb = own >> 20,
+        on_256k_mb = on[0] >> 20,
+        on_1m_mb = on[1] >> 20,
+        on_4m_mb = on[2] >> 20,
+        chunks_mb = crate::sparse::held(crate::sparse::Class::Geometry) >> 20,
+        heaps_mb = heaps >> 20,
+        heap_free_mb = heap_free >> 20,
+        "pieces: geometry memory watch"
+    );
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_goes_where_memory_is_held_before_a_lower_empty_chunk() {
+        // Chunks of 10 units; only chunk 2 has memory.
+        let mut free = BTreeMap::from([(0, 10), (24, 26)]);
+        let held = [false, false, true, false, false];
+        assert_eq!(cheapest(&free, 5, 10, &held), Some((0, 24)));
+        assert!(take_at(&mut free, 24, 5));
+        assert_eq!(free, BTreeMap::from([(0, 10), (29, 21)]));
+        // Past the held chunk's room: the fewest new chunks, the lowest.
+        assert_eq!(cheapest(&free, 8, 10, &held), Some((1, 0)));
+        assert_eq!(cheapest(&free, 30, 10, &held), None);
+    }
+
+    #[test]
+    fn a_run_s_end_is_tried_too_and_taking_splits_and_joins_back() {
+        let mut free = BTreeMap::from([(0, 40)]);
+        let held = [false, false, false, true];
+        assert_eq!(cheapest(&free, 10, 10, &held), Some((0, 30)));
+        assert!(take_at(&mut free, 12, 6));
+        assert_eq!(free, BTreeMap::from([(0, 12), (18, 22)]));
+        assert!(!take_at(&mut free, 10, 6) && !take_at(&mut free, 39, 2));
+        give(&mut free, 12, 6);
+        assert_eq!(free, BTreeMap::from([(0, 40)]));
+    }
+
+    #[test]
+    fn random_takes_and_gives_never_overlap_or_lose_units() {
+        let (mut free, mut live) = (BTreeMap::from([(0u32, 4096u32)]), Vec::<(u32, u32)>::new());
+        let mut x = 0x9e37_79b9u32;
+        for _ in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            if x & 1 == 0 || live.is_empty() {
+                let n = 1 + (x >> 8) % 96;
+                let mut held = vec![false; 64];
+                for &(a, n) in &live {
+                    held[(a / 64) as usize..=((a + n - 1) / 64) as usize].fill(true);
+                }
+                if let Some((_, at)) = cheapest(&free, n, 64, &held) {
+                    assert!(take_at(&mut free, at, n));
+                    assert!(live.iter().all(|&(a, l)| at + n <= a || a + l <= at));
+                    live.push((at, n));
+                }
+            } else {
+                let (a, n) = live.swap_remove((x >> 8) as usize % live.len());
+                give(&mut free, a, n);
+            }
+            let total = free.values().sum::<u32>() + live.iter().map(|l| l.1).sum::<u32>();
+            assert_eq!(total, 4096);
+        }
+    }
 }
 
 /// Units `[first, first + n)` free again, joined with their neighbours.

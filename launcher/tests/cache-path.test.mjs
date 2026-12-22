@@ -37,7 +37,7 @@ function fixture() {
     document: { addEventListener(type, handler) { capture[type] = handler }, querySelectorAll: () => [] },
     window: { addEventListener() {}, setInterval() {} },
     drawSettingsTabContent() { button.isConnected = false },
-    updateChrome() {}, setNotice(message) { state.notice = message },
+    updateChrome() {}, applyRecommendedOnce() {}, refreshShadersReady() {}, setNotice(message) { state.notice = message },
     started: [], starting: false, runtimeBusy: false, modsBusy: false, telemetry: {},
     resetLiveMetrics() {}, isBusyProcess: () => state.starting, flushPendingWrites: () => state.configQueue,
     cacheWrite: undefined, structuredClone, configQueue: Promise.resolve(), savingCount: 0,

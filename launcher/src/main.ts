@@ -1,4 +1,4 @@
-import { recommend, supportsDlss } from './recommend'
+import { recommend, supportsDlss, tune, memoryFit, type MemoryFit } from './recommend'
 import { runtimePlan, vendor } from './runtimePlan'
 import { updateFrameMetrics } from './frameMetrics'
 import { renderMods, type ModChange, type ModList } from './mods'
@@ -190,6 +190,8 @@ let autoScroll = true
 let search = ''
 let settingsTab: SettingsTab = 'graphics'
 let untestedOpen = false
+let quickManualOpen = false
+let settingsLoaded = false
 let paletteOpen = false
 let tokensOpen = false
 let colorSaveTimer: number | undefined
@@ -270,6 +272,86 @@ function isIntelGpu(): boolean {
 
 function isAmdGpu(): boolean {
   return vendor(hardware) === 'amd'
+}
+
+/** Whether the shader cache is filled; null until looked at. */
+let shadersReady: boolean | null = null
+let gettingReady = false
+const getReadyHtml = new WeakMap<HTMLElement, string>()
+
+/** The packages the chosen settings need, with HLX FSR 4 for who is on the recommendation that prefers it. */
+function neededRuntimes(): Package[] {
+  const { pending } = selectedRuntimes()
+  if (!recommend(hardware)?.prefersHlxFsr4 || activeLowSpecPreset() !== 'pc') return pending
+  const ids = new Set([...pending.map(p => p.id), 'fsr', 'helixsr'])
+  return packages.filter(p => ids.has(p.id) && p.status !== 'Verified')
+}
+
+async function refreshShadersReady(): Promise<void> {
+  const cacheDir = config.paths.cacheDir
+  const ready = cacheDir ? await invoke<boolean>('shaders_prepared', { cacheDir }).catch(() => null) : null
+  if (cacheDir !== config.paths.cacheDir) return
+  shadersReady = ready
+  updateChrome()
+}
+
+/** What is left before the first game, in one place and with one button. */
+function renderGetReady(): string {
+  if (!ready || !runtimesChecked || hardwarePending || shadersReady === null || process?.active) return ''
+  const missing = neededRuntimes()
+  if (!missing.length && shadersReady) return ''
+  const busy = gettingReady || runtimeBusy
+  const step = (done: boolean, number: number, title: string, about: string): string => `
+        <li class="setup-step ${done ? 'done' : 'now'}">
+          <span class="step-num">${done ? icons.check : number}</span>
+          <div class="step-copy"><strong>${tx(title)}</strong><small>${esc(about)}</small></div>
+        </li>`
+  return `
+    <section class="get-ready" aria-label="${tx('Get ready to play')}">
+      <div class="get-ready-head">
+        <div><strong>${tx('Get ready to play')}</strong><small>${tx('You only need to do this the first time.')}</small></div>
+        <button type="button" class="btn primary" id="get-ready" data-action="get-ready"${busy || isBusyProcess() || updateInstalling ? ' disabled' : ''}>
+          ${icons.download}<span>${runtimeBusy ? tx('Installing…') : tx('Prepare everything')}</span>
+        </button>
+      </div>
+      <ol class="setup-steps">
+        ${step(!missing.length, 1, 'Download the components', missing.length
+          ? t('Files the game needs on your PC: {0}', missing.map(p => p.title).join(', ')) : t('Ready'))}
+        ${step(shadersReady, 2, 'Prepare the shaders', shadersReady ? t('Ready')
+          : t('They are made ready in advance so the game stutters less. It can take several minutes.'))}
+      </ol>
+      ${missing.length ? '' : `<small>${tx('You can also play now, but you will notice more stutters at first.')}</small>`}
+    </section>`
+}
+
+function updateGetReady(): void {
+  const host = el('play-ready')
+  if (!host) return
+  const html = renderGetReady()
+  if (getReadyHtml.get(host) === html) return
+  getReadyHtml.set(host, html)
+  replaceContent(host, html)
+}
+
+async function getReady(): Promise<void> {
+  if (gettingReady || runtimeBusy || isBusyProcess()) return
+  gettingReady = true
+  try {
+    await installRuntimeIds(neededRuntimes().map(p => p.id))
+    // A failed download already says why; preparing on top would hide it.
+    if (!neededRuntimes().length && !shadersReady) await launchProcess('shaders')
+  } finally {
+    gettingReady = false
+    updateGetReady()
+  }
+}
+
+/** A component that arrives can improve the recommendation: who was on it stays on it. */
+function setPackages(next: Package[]): void {
+  const follow = runtimesChecked && activeLowSpecPreset() === 'pc'
+  packages = next
+  runtimesChecked = true
+  if (follow && activeLowSpecPreset() !== 'pc') void applyLowSpecPreset('pc', undefined, true)
 }
 
 function selectedRuntimes() {
@@ -800,7 +882,7 @@ function getPageTitleHtml(): string {
   if (process?.active && process.kind === 'play') return tx('Playing')
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
   if (!ready) return tx('Set up VODKA')
-  return esc(t('Ready to play'))
+  return esc(t(renderGetReady() ? 'Almost ready' : 'Ready to play'))
 }
 
 function getTopbarSubtitle(): string {
@@ -930,7 +1012,7 @@ function updateChrome(): void {
       statusText.textContent = t('Last run failed')
     } else if (ready) {
       statusDot.classList.add('ok')
-      statusText.textContent = t('Ready to play')
+      statusText.textContent = t(renderGetReady() ? 'Almost ready' : 'Ready to play')
     } else {
       statusDot.classList.add('warn')
       statusText.textContent = t('Setup required')
@@ -961,6 +1043,7 @@ function updateChrome(): void {
   }
 
   updateHeroButtons()
+  updateGetReady()
   updateShaderDrawer()
   updateSyncPill()
   drawUpdateUi()
@@ -1267,6 +1350,8 @@ function renderFirstRunSetup(): string {
             </div>`
           : ''
       }
+      <p class="setup-auto">${tx('The best settings for your PC are chosen automatically.')}
+        ${tx('Coming from an earlier version? Your saves are still in the old folder: do not delete it until you have them here.')}</p>
       <button type="button" class="link-btn review-pc" id="review-pc" data-tab="Setup">
         ${icons.setup}<span>${tx('Review PC recommendations')}</span>
       </button>
@@ -1408,6 +1493,7 @@ const LOWSPEC_BASE_LAUNCH: Partial<LaunchOptions> = {
   lowspecMinimalBvh: true,
   lowspecShadowMesh: 'extended',
   lowspecFramePacing: false,
+  lowspecMeshProfile: 'auto',
   streamBudget: 3000,
   cardBudget: null,
   keptMipsMb: null,
@@ -1514,13 +1600,14 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
       resolution: '1280x720',
       lowspecAmbientProfile: 'performance',
       lowspecShadowMesh: 'far',
+      lowspecMeshProfile: 'safe',
       lowspecMeshSlots: 16,
       lowspecStreamLargePct: 52,
       lowspecCopyCapPct: 40,
       streamBudget: 2500,
     },
-    settings: () => ({
-      upscaler: 'fsr',
+    settings: nvidia => ({
+      upscaler: nvidia ? 'dlss' : 'fsr',
       upscaler_mode: 'balanced',
       upscaler_sharpening: '0.4',
       frame_generation: 'default',
@@ -1536,9 +1623,10 @@ const LOWSPEC_PRESETS: LowSpecPresetSpec[] = [
   },
 ]
 
-function pcPreset(): LowSpecPresetSpec | undefined {
-  const plan = recommend(hardware)
-  if (!plan) return
+function pcPreset(towards?: 'performance' | 'quality'): LowSpecPresetSpec | undefined {
+  const pick = recommend(hardware)
+  if (!pick) return
+  const plan = towards ? tune(pick, towards) : pick
   const base = LOWSPEC_PRESETS.find(p => p.id === plan.preset)!
   const hlxVerified = ['helixsr', 'fsr'].every(id => packages.some(p => p.id === id && p.status === 'Verified'))
   const hlx = plan.prefersHlxFsr4 && hlxVerified
@@ -1558,8 +1646,8 @@ function pcPreset(): LowSpecPresetSpec | undefined {
   }
   return {
     ...base,
-    id: 'pc',
-    label: 'Recommended for this PC',
+    id: towards ?? 'pc',
+    label: towards === 'performance' ? 'More FPS' : towards === 'quality' ? 'Better image' : 'Recommended for this PC',
     launch: {
       ...base.launch,
       resolution: plan.resolution,
@@ -1579,9 +1667,16 @@ function pcPreset(): LowSpecPresetSpec | undefined {
   }
 }
 
-function activeLowSpecPreset(pc?: LowSpecPresetSpec): LowSpecPresetId | null {
+/** What the Play page offers: fitted to this PC, or the general ones when it is not known. */
+function offeredPresets(): LowSpecPresetSpec[] {
+  const safe = LOWSPEC_PRESETS.filter(p => p.id === 'ultrasafe')
+  const fitted = [pcPreset(), pcPreset('performance'), pcPreset('quality')].filter(p => p !== undefined)
+  return fitted.length ? [...fitted, ...safe] : LOWSPEC_PRESETS
+}
+
+function activeLowSpecPreset(): LowSpecPresetId | null {
   const nvidia = supportsDlss(hardware)
-  for (const preset of pc ? [pc, ...LOWSPEC_PRESETS] : LOWSPEC_PRESETS) {
+  for (const preset of offeredPresets()) {
     const launchMatch = Object.entries(preset.launch).every(
       ([k, v]) => config.launch[k as keyof LaunchOptions] === v,
     )
@@ -1598,9 +1693,9 @@ function activeLowSpecPreset(pc?: LowSpecPresetSpec): LowSpecPresetId | null {
   return null
 }
 
-async function applyLowSpecPreset(id: LowSpecPresetId, flashPrefix?: string): Promise<void> {
-  if (id === 'pc' && (!ready || isBusyProcess() || runtimeBusy || updateInstalling)) return
-  const preset = id === 'pc' ? pcPreset() : LOWSPEC_PRESETS.find(p => p.id === id)
+async function applyLowSpecPreset(id: LowSpecPresetId, flashPrefix?: string, installing = false): Promise<void> {
+  if (!ready || isBusyProcess() || (runtimeBusy && !installing) || updateInstalling) return
+  const preset = offeredPresets().find(p => p.id === id)
   if (!preset) return
   Object.assign(config.launch, preset.launch)
   const desired = preset.settings(supportsDlss(hardware))
@@ -1654,62 +1749,93 @@ async function resetAllToLowSpecRecommended(): Promise<void> {
   await applyLowSpecPreset(target, 'Recommended LowSpec restored')
 }
 
-function renderLowSpecPresetBar(): string {
+const AUTO_RECOMMENDED_KEY = 'vodka.autoRecommended'
+let autoRecommendDone = false
+
+/**
+ * The first time everything is known, settings nobody has touched become the
+ * recommended ones, so a new player only has to press Play. Never again after.
+ */
+async function applyRecommendedOnce(): Promise<void> {
+  if (autoRecommendDone || !ready || hardwarePending || !runtimesChecked || !settingsLoaded) return
+  if (isBusyProcess() || runtimeBusy || updateInstalling) return
   const pc = pcPreset()
-  const active = activeLowSpecPreset(pc)
-  const proposal = pc?.settings(supportsDlss(hardware))
-  const vramLabel = hardware?.vramBytes
-    ? formatBytes(hardware.vramBytes) + (hardware.uma ? ' UMA' : ' VRAM')
-    : ''
-  const meshTag = hardware?.meshShaders === false ? 'NoMesh' : hardware?.meshShaders === true ? 'Mesh' : ''
-  const details = hardware && pc && proposal ? [
-    hardware.gpu, vramLabel, meshTag,
-    hardware.ramBytes ? formatBytes(hardware.ramBytes) + ' RAM' : '',
-    t('{0} CPU threads', hardware.logicalCores),
-  ].filter(Boolean).join(' · ') : ''
-  const upscalerLabel = proposal && pc
-    ? (proposal.upscaler === 'fsr' && pc.launch.lowspecFsrVariant === 'hlx-full'
-        ? 'HLX FSR 4 Full'
-        : proposal.upscaler.toUpperCase())
-    : ''
-  const shadowLabel = pc?.launch.lowspecShadowMesh === 'extended'
-    ? t('Extended shadows')
-    : pc?.launch.lowspecShadowMesh === 'far'
-      ? t('Balanced shadows')
-      : t('Full shadows')
-  const preview = pc && proposal ? [
-    pc.launch.resolution, upscalerLabel, t(formatChoiceLabel(proposal.upscaler_mode)),
-    shadowLabel,
-    t('Textures'), proposal.texture_detail === 'default' ? t('Full') : t(formatChoiceLabel(proposal.texture_detail)),
-    t('Draw distance'), proposal.draw_scale, t('Crowd'), proposal.crowd_density, t('Traffic'), proposal.traffic_density,
-    t('Frame generation'), t('Off'),
-  ].join(' · ') : ''
+  if (!pc) return
+  autoRecommendDone = true
+  try {
+    if (localStorage.getItem(AUTO_RECOMMENDED_KEY)) return
+    localStorage.setItem(AUTO_RECOMMENDED_KEY, '1')
+  } catch {
+    return // without a memory of it, it would come back at every start
+  }
+  const untouched = Object.keys(pc.launch).every(key =>
+    config.launch[key as keyof LaunchOptions] === boot.defaultLaunch[key as keyof LaunchOptions])
+    && Object.keys(pc.settings(false)).every(key => settingValue(key) === 'default')
+  if (!untouched) return
+  await applyLowSpecPreset('pc')
+  setNotice(t('Settings adjusted for your {0}.', compactGpuName(hardware?.gpu)))
+}
+
+const PRESET_CARDS: Partial<Record<LowSpecPresetId, { label: string, about: string }>> = {
+  pc: { label: 'Recommended', about: 'The best balance of image and smoothness for your PC' },
+  balanced: { label: 'Balanced', about: 'The best balance of image and smoothness for your PC' },
+  performance: { label: 'More FPS', about: 'Smoother, with a little less detail' },
+  quality: { label: 'Better image', about: 'More detail and distance, fewer FPS' },
+}
+
+const MEMORY_FIT: Record<MemoryFit, string> = {
+  light: 'Low use',
+  fits: 'Fits your card',
+  tight: 'Tight: it may stutter',
+  over: 'Too much for your card: it may stutter or close',
+}
+
+function renderMemoryFit(): string {
+  const plan = recommend(hardware)
+  if (!plan) return ''
+  const fit = memoryFit(plan, {
+    resolution: config.launch.resolution,
+    textureDetail: settingValue('texture_detail'),
+    seriesX: config.launch.console === 'series-x',
+    frameGeneration: !['default', 'off'].includes(settingValue('frame_generation')),
+  })
+  const level = Object.keys(MEMORY_FIT).indexOf(fit) + 1
+  return `
+      <div class="memory-fit ${fit}" title="${tx('The game fills almost all the video memory it finds. This shows whether the settings suit your card.')}">
+        <span>${tx('Video memory')}</span>
+        <span class="memory-bar" aria-hidden="true">${[1, 2, 3, 4].map(n => `<i${n <= level ? ' class="on"' : ''}></i>`).join('')}</span>
+        <strong>${tx(MEMORY_FIT[fit])}</strong>
+      </div>`
+}
+
+function renderLowSpecPresetBar(): string {
+  if (hardwarePending) return `<div class="lowspec-presets-block"><small>${tx('Detecting…')}</small></div>`
+  const offered = offeredPresets()
+  const active = activeLowSpecPreset()
+  const off = isBusyProcess() || runtimeBusy || updateInstalling ? ' disabled' : ''
+  const upscaler = settingValue('upscaler')
+  const now = [
+    config.launch.resolution.replace('x', '×'),
+    upscaler === 'fsr' && config.launch.lowspecFsrVariant === 'hlx-full' ? 'HLX FSR 4' : upscaler === 'default' ? '' : upscaler.toUpperCase(),
+    upscaler === 'default' || upscaler === 'off' ? '' : t(formatChoiceLabel(settingValue('upscaler_mode'))),
+  ].filter(Boolean).join(' · ')
   return `
     <div class="lowspec-presets-block">
-      ${pc ? `<div class="pc-suggestion">
-        <div><strong>${tx(pc.label)}</strong><small>${esc(details)}</small>
-          <small>${esc(preview)}</small></div>
-        <button type="button" class="btn sm" data-lowspec-preset="pc"
-          ${active === 'pc' || isBusyProcess() || runtimeBusy || updateInstalling ? 'disabled' : ''}>
-          ${active === 'pc' ? tx('Applied') : tx('Apply')}
-        </button>
-      </div>` : `<small>${hardwarePending ? tx('Detecting…') : tx('Insufficient hardware information for a recommendation.')}</small>`}
-      <div class="lowspec-presets-head">
-        <span class="lowspec-presets-label">${tx('LowSpec Presets')}</span>
-        <button type="button" class="link-btn quiet" data-action="reset-lowspec-recommended" title="${tx('Restore tested LowSpec defaults without touching saves or paths')}">
-          ${icons.revert}<span>${tx('Reset recommended')}</span>
-        </button>
-      </div>
-      <div class="lowspec-presets-grid" role="group" aria-label="${tx('LowSpec Presets')}">
-        ${LOWSPEC_PRESETS.map(p => `
-          <button type="button" class="lowspec-preset-card" data-lowspec-preset="${p.id}" aria-pressed="${active === p.id}">
-            <span class="lowspec-preset-top">
-              <strong>${tx(p.label)}</strong>
-              <span class="lowspec-preset-badge">${tx(p.badge)}</span>
-            </span>
-            <small>${tx(p.summary)}</small>
+      ${renderMemoryFit()}
+      <div class="lowspec-presets-grid" role="group" aria-label="${tx('Graphics')}">
+        ${offered.filter(p => PRESET_CARDS[p.id]).map(p => `
+          <button type="button" class="lowspec-preset-card" id="preset-${p.id}" data-lowspec-preset="${p.id}" aria-pressed="${active === p.id}"${off}>
+            <strong>${tx(PRESET_CARDS[p.id]!.label)}</strong>
+            <small>${tx(PRESET_CARDS[p.id]!.about)}</small>
           </button>`).join('')}
       </div>
+      <p class="preset-now">
+        <span>${active === 'ultrasafe' ? tx('Safe settings are on') : active ? '' : tx('Custom settings')}</span>
+        <bdi>${esc(now)}</bdi>
+      </p>
+      ${recommend(hardware)?.belowMinimum
+        ? `<p class="preset-now">${tx('Under the tested minimum of 4 GB of video memory: it may load slowly or not run well.')}</p>`
+        : ''}
     </div>`
 }
 
@@ -1729,7 +1855,17 @@ function renderQuickGraphicsInner(): string {
       </div>`
 
   return `
-    ${typeof renderLowSpecPresetBar === 'function' ? renderLowSpecPresetBar() : ''}
+    ${renderLowSpecPresetBar()}
+    ${renderXessBannerOnPlay()}
+    ${renderHelixBannerOnPlay()}
+    <details class="quick-manual" id="quick-manual"${quickManualOpen ? ' open' : ''}>
+    <summary>
+      <span class="quick-copy">
+        <span class="quick-label">${tx('Adjust by hand')}</span>
+        <small class="quick-hint">${tx('Resolution, upscaling, shadows and FPS cap')}</small>
+      </span>
+      <span class="chevron">${icons.chevron}</span>
+    </summary>
     <div class="quick-grid">
       ${row(
         t('Console profile'),
@@ -1774,9 +1910,18 @@ function renderQuickGraphicsInner(): string {
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
       )}
     </div>
-    ${renderXessBannerOnPlay()}
-    ${typeof renderHelixBannerOnPlay === 'function' ? renderHelixBannerOnPlay() : ''}
-    ${renderMfgBannerOnPlay()}`
+    ${renderMfgBannerOnPlay()}
+    </details>
+    <div class="quick-help">
+      <button type="button" class="link-btn quiet" id="reset-recommended" data-action="reset-lowspec-recommended"
+        title="${tx('Restore tested LowSpec defaults without touching saves or paths')}"${isBusyProcess() ? ' disabled' : ''}>
+        ${icons.revert}<span>${tx('Reset recommended')}</span>
+      </button>
+      <span>${tx('Does the game crash or not start?')}
+        <button type="button" class="link-btn" id="preset-ultrasafe" data-lowspec-preset="ultrasafe"${isBusyProcess() ? ' disabled' : ''}>${tx('Use safe settings')}</button>
+        <small>${tx('Lowers the quality to use less memory.')}</small>
+      </span>
+    </div>`
 }
 
 function updateQuickGraphics(): void {
@@ -1827,6 +1972,8 @@ function renderPlay(): string {
   // Prepare can run before the data folder is ready for Play.
   return `
     <div class="play-stack">
+      <div id="play-saves">${renderSavesOffer()}</div>
+      <div id="play-ready">${renderGetReady()}</div>
       ${!ready ? renderFirstRunSetup() : `
       <section class="live-panel" id="hero-telemetry" aria-label="${tx('Live game stats')}" hidden>
         <div class="live-stat">
@@ -1872,7 +2019,7 @@ function renderPlay(): string {
 
       ${ready ? `<section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">
-          <h2 class="section-title">${tx('Quick settings')}</h2>
+          <h2 class="section-title">${tx('Graphics')}</h2>
           <button type="button" class="link-btn" data-jump-settings="graphics">
             <span>${tx('All settings')}</span>${icons.arrowRight}
           </button>
@@ -2847,8 +2994,8 @@ function drawSettingsTabContent(): void {
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
           <div class="setting-row">
             <div class="setting-info">
-              <span class="setting-label">${tx('Coming from LarpCity?')}</span>
-              <p class="setting-desc">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+              <span class="setting-label">${tx('Recover your earlier saves')}</span>
+              <p class="setting-desc">${tx('Bring them from another VODKA folder or from LarpCity. Your current saves are backed up first, never deleted.')}</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-action="show-saves">
@@ -3561,6 +3708,8 @@ async function refreshReady(): Promise<void> {
   })
 
   ready = pathsReady('play', pathStates)
+  void applyRecommendedOnce()
+  void refreshShadersReady()
   if (tab === 'Play' && (wasReady !== ready || !ready)) {
     renderPane()
   } else if (tab === 'Play') {
@@ -3595,6 +3744,8 @@ async function refreshSettings(report = false): Promise<void> {
     if (request !== settingsRequest) return
     const changed = JSON.stringify(snapshot) !== JSON.stringify(values)
     values = snapshot
+    settingsLoaded = true
+    void applyRecommendedOnce()
     if (changed) {
       if (tab === 'Play') updateQuickGraphics()
       else if (tab === 'Settings' && settingsTab !== 'keybinds' && settingsTab !== 'game') refreshSettingsViewPreservingFocus()
@@ -3671,10 +3822,9 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
     if (key === 'dataDir') {
       saveSourcesRequest++
       saveSources = null
-      if (tab === 'Setup') {
-        renderPane()
-        void refreshSaveSources()
-      }
+      currentSaves = null
+      if (tab === 'Setup') renderPane()
+      void refreshSaveSources().then(refreshSavesOffer)
     }
     syncInput(value)
     setNotice()
@@ -3793,8 +3943,8 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   try {
     const next = await invoke<Package[]>('runtime_status', { larpExe: config.paths.larpExe })
     if (request === runtimeRequest) {
-      packages = next
-      runtimesChecked = true
+      setPackages(next)
+      void applyRecommendedOnce()
     }
   } catch (error) {
     if (request === runtimeRequest && rerender) setNotice(error, true)
@@ -3830,9 +3980,8 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
       runtimeProgress = { id, message: t('Installing {0}…', id), bytes: 0, total: null }
       updateChrome()
       drawRuntimeProgress()
-      packages = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      setPackages(await invoke<Package[]>('install_runtimes', { larpExe, id }))
     }
-    runtimesChecked = true
     setNotice(t('Runtime installation complete.'))
   } catch (error) {
     setNotice(error, true)
@@ -4062,22 +4211,54 @@ let setupLoading = false
 let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
+/** Story saves in the data folder in use; null until counted. */
+let currentSaves: number | null = null
 let savesExtra: string | null = null
 let saveSourcesRequest = 0
 let saveSourcesNotice: typeof notice
 
-/** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
+/** What Setup checks and applies: the same plan as "Recommended for this PC". */
 function recommendedPreset(): { console: string; texture: string } | null {
-  const gb = (hardware?.vramBytes ?? 0) / 2 ** 30
-  if (gb <= 0) return null
-  if (gb < 5) return { console: 'series-s', texture: '2 levels down' }
-  if (gb < 7) return { console: 'series-s', texture: '1 level down' }
-  if (gb < 11) return { console: 'series-s', texture: 'default' }
-  return null
+  const plan = recommend(hardware)
+  // Cards with 11 GB or more may keep Series X.
+  if (!plan || plan.effectiveVramGb >= 10.5) return null
+  return { console: 'series-s', texture: plan.textureDetail }
 }
 
 async function refreshSetup(): Promise<void> {
-  await Promise.all([refreshPcChecks(), refreshSaveSources()])
+  await Promise.all([refreshPcChecks(), refreshSaveSources().then(refreshSavesOffer)])
+}
+
+async function refreshSavesOffer(): Promise<void> {
+  const dataDir = config.paths.dataDir
+  const count = dataDir ? await invoke<number>('count_saves', { dataDir }).catch(() => null) : null
+  if (dataDir !== config.paths.dataDir) return
+  currentSaves = count
+  const host = el('play-saves')
+  if (host) replaceContent(host, renderSavesOffer())
+}
+
+/** A new version in a new folder starts empty: offer what the old folder still has. */
+function renderSavesOffer(): string {
+  const source = saveSources?.[0]
+  if (currentSaves !== 0 || saveSources === null || pathStates.dataDir.state !== 'ok') return ''
+  if (!source) return `
+    <p class="saves-none">${tx('Do you have saves from another version?')}
+      <button type="button" class="link-btn" id="play-find-saves" data-action="show-saves">${tx('Find them')}</button>
+    </p>`
+  const when = source.newest ? new Date(source.newest * 1000).toLocaleDateString(getLanguage()) : t('unknown date')
+  return `
+    <section class="saves-offer" aria-label="${tx('Recover your earlier saves')}">
+      <div>
+        <strong>${tx('We found your earlier saves')}</strong>
+        <small>${tx('Saves: {0}', source.slots)} · ${esc(when)} · <bdi dir="ltr">${esc(source.dataDir)}</bdi></small>
+        <small>${tx('They are copied here. The old folder is not changed.')}</small>
+      </div>
+      <button type="button" class="btn primary" id="play-import-saves" data-action="saves-import"
+        data-source="${esc(source.dataDir)}" data-destination="${esc(config.paths.dataDir)}"${setupBusy || isBusyProcess() ? ' disabled' : ''}>
+        ${icons.download}<span>${setupBusy === 'saves' ? tx('Copying…') : tx('Bring my saves')}</span>
+      </button>
+    </section>`
 }
 
 // Folder picks can arrive while the startup PC checks are still running.
@@ -4114,6 +4295,7 @@ async function refreshPcChecks(): Promise<void> {
       config,
       console: config.launch.console,
       texture: settingValue('texture_detail'),
+      wantedTexture: recommendedPreset()?.texture ?? null,
     })
   } catch (error) {
     setNotice(error, true)
@@ -4243,21 +4425,21 @@ function renderSaves(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${saveSources === null ? t('Looking for LarpCity saves…') : t('No LarpCity saves found automatically. Pick the LarpCity folder (the one with larp.exe or its data folder).')}</div>`
+    : `<div class="empty-state">${saveSources === null ? t('Looking for earlier saves…') : t('No earlier saves found automatically. Pick your old VODKA or LarpCity folder.')}</div>`
   return `
     <section class="runtimes-header-bar">
       <div class="runtimes-summary">
         <div class="runtimes-summary-top">
-          <h2 class="card-title" id="saves-heading" tabindex="-1">${tx('Coming from LarpCity?')}</h2>
+          <h2 class="card-title" id="saves-heading" tabindex="-1">${tx('Recover your earlier saves')}</h2>
         </div>
         <p class="runtime-detail">${tx('Save destination')} <bdi dir="ltr" class="mod-path">${esc(dataDir)}</bdi></p>
-        <p class="runtime-detail">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+        <p class="runtime-detail">${tx('Bring them from another VODKA folder or from LarpCity. Your current saves are backed up first, never deleted.')}</p>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" id="saves-browse" data-action="saves-browse">${icons.folder}<span>${tx('Pick folder')}</span></button>
       </div>
     </section>
-    <section class="card" aria-label="${tx('LarpCity saves')}">${rows}</section>`
+    <section class="card" aria-label="${tx('Earlier saves')}">${rows}</section>`
 }
 
 function renderSetup(): string {
@@ -4430,6 +4612,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'apply-best-preset':
       applyBestPreset()
       break
+    case 'get-ready':
+      await getReady()
+      break
     case 'reset-lowspec-recommended':
       await resetAllToLowSpecRecommended()
       setNotice(t('All graphics and engine settings restored to recommended LowSpec.'))
@@ -4539,7 +4724,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     case 'saves-browse': {
-      const chosen = await open({ title: t('Select your LarpCity folder'), directory: true, multiple: false })
+      const chosen = await open({ title: t('Select your old VODKA or LarpCity folder'), directory: true, multiple: false })
       if (typeof chosen === 'string') {
         savesExtra = chosen
         saveSources = null
@@ -4563,6 +4748,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         setupBusy = null
         renderPane()
       }
+      if (tab === 'Play') setNotice(setupResults[resultKey], !setupResults[resultKey].startsWith('Imported'))
+      await refreshSavesOffer()
       break
     }
     case 'previous-versions':
@@ -5060,6 +5247,8 @@ function wireEvents(): void {
       const target = event.target as HTMLElement
       if (target.id === 'palette-tokens-disclosure') {
         tokensOpen = (target as HTMLDetailsElement).open
+      } else if (target.id === 'quick-manual') {
+        quickManualOpen = (target as HTMLDetailsElement).open
       } else if (target.id === 'advanced-disclosure') {
         untestedOpen = (target as HTMLDetailsElement).open
       } else if (target.id === 'kb-look-disclosure') {
@@ -5289,7 +5478,7 @@ function mountShell(): void {
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
             ${TABS.map(
               item => `
-              <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
+              <button type="button" class="nav-item${item.id === 'Mods' ? ' nav-more' : ''}" id="tab-${item.id}" role="tab"
                 data-tab="${item.id}" title="${tx(item.label)}" aria-controls="pane" aria-selected="${item.id === tab}">
                 ${item.icon}
                 <span class="nav-label">${tx(item.label)}</span>
@@ -5394,19 +5583,22 @@ async function main(): Promise<void> {
       const wasActive = !!process?.active
       process = payload
       if (tab === 'Mods' && wasActive !== process.active) renderPane()
+      if (tab === 'Play' && ready && wasActive !== process.active) updateQuickGraphics()
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
         stopping = false
         if (process.kind === 'shaders') {
           shaderStats.compileLimit = null
           shaderResult = { interrupted: process.cancelled || process.failed }
+          void refreshShadersReady()
         }
         telemetry.startedAt = null
         if (process.failed && process.message) {
           const refined = refineFailureNotice(process)
           setNotice(refined.text, true, refined.actions)
         } else {
-          setNotice(process.message, process.failed)
+          // The Play page has its own summary of a finished preparation.
+          setNotice(process.kind === 'shaders' && tab === 'Play' ? undefined : process.message, process.failed)
         }
         if (process.kind === 'play') {
           void refreshSettings()
@@ -5483,6 +5675,7 @@ async function detectHardware(): Promise<void> {
     hardware = await invoke<Hardware>('hardware_info')
   } finally {
     hardwarePending = false
+    void applyRecommendedOnce()
     if (tab === 'Play') {
       updateFactsBar()
       updateQuickGraphics()

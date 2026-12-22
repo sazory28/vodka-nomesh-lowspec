@@ -383,8 +383,13 @@ fn check_driver(facts: &Facts) -> Option<Check> {
     })
 }
 
-fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
-    let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
+fn check_preset(facts: &Facts, console: &str, texture: &str, wanted: Option<&str>) -> Option<Check> {
+    // The launcher's plan knows shared memory and the card's speed; the table
+    // by dedicated memory only stands in where it has none.
+    let (want_console, want_texture) = match wanted {
+        Some(texture @ ("default" | "1 level down" | "2 levels down")) => ("series-s", texture),
+        _ => recommended_preset(facts.vram_gb)?,
+    };
     let title = "Settings for your VRAM";
     let ok = console == want_console
         && (want_texture == "default"
@@ -1020,13 +1025,20 @@ fn setup_runner(exe: &Path) -> Result<&Path> {
 }
 
 /// Every check, for the launcher's config and the settings it read.
-pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
+/// `wanted_texture` is the launcher's own recommendation (`recommend.ts`).
+pub fn run_checks(
+    config: &Config,
+    root: &Path,
+    console: &str,
+    texture: &str,
+    wanted_texture: Option<&str>,
+) -> Vec<Check> {
     let facts = facts();
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.push(check_rebar(&facts));
     checks.extend(check_driver(&facts));
-    checks.extend(check_preset(&facts, console, texture));
+    checks.extend(check_preset(&facts, console, texture, wanted_texture));
     checks.push(check_pagefile(&facts));
     if let Ok(exe) = setup_runner(&config.paths.larp_exe) {
         if let Some(reason) = crate::cpu::incompatibility(exe) {
@@ -1155,7 +1167,80 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
             }
         }
     }
+    candidates.extend(earlier_vodka(current));
     collect_sources(current, candidates, extra)
+}
+
+/// Whether the shader cache holds about what Prepare Shaders leaves (some
+/// 25,000 programs). Entries are spread evenly over 256 folders by their hash,
+/// so a few folders tell the size without listing them all.
+pub fn shaders_prepared(cache_dir: &Path) -> bool {
+    const ENOUGH: usize = 15_000;
+    let sample = (0..256usize).step_by(32);
+    let shards = sample.len();
+    let entries: usize = sample
+        .map(|n| fs::read_dir(cache_dir.join("shaders").join(format!("{n:02x}"))).map_or(0, |dir| dir.count()))
+        .sum();
+    entries * 256 / shards >= ENOUGH
+}
+
+/// Story save slots in the data folder in use.
+pub fn count_saves(current: &Path) -> usize {
+    story_slots(&current.join(TITLE).join("saves")).0
+}
+
+/// Data folders of other VODKA copies: a new version unpacked in a new folder
+/// starts without saves, and the old ones are still beside the old launcher.
+/// Looks beside the folder in use, in its drive, and where downloads end up.
+fn earlier_vodka(current: &Path) -> Vec<(PathBuf, String)> {
+    let mut places: Vec<PathBuf> = Vec::new();
+    // <place>\<this VODKA>\data, or one folder deeper.
+    places.extend(current.ancestors().skip(2).take(2).map(Path::to_owned));
+    places.extend(current.ancestors().last().map(Path::to_owned));
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        places.extend(["Downloads", "Desktop", "Documents", r"OneDrive\Desktop", r"OneDrive\Documents"].map(|dir| home.join(dir)));
+    }
+    places.extend(std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
+    vodka_data_dirs(&places)
+}
+
+fn vodka_data_dirs(places: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let folders = |dir: &Path| {
+        fs::read_dir(dir).into_iter().flatten().flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for place in places.iter().filter(|place| seen.insert(place.to_path_buf())) {
+        for folder in folders(place) {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            // Unpacking often makes a folder inside a folder of the same name.
+            let inner = if ["vodka", "nomesh", "lowspec", "gta"].iter().any(|word| name.contains(word)) {
+                folders(&folder)
+            } else {
+                Vec::new()
+            };
+            for dir in std::iter::once(folder).chain(inner) {
+                if !dir.join("vodka-launcher.exe").is_file() && !dir.join("vodka.exe").is_file() {
+                    continue;
+                }
+                let label = format!("VODKA ({})", dir.file_name().unwrap_or_default().to_string_lossy());
+                // Its settings may name a data folder elsewhere.
+                let chosen = fs::read(dir.join("launcher-config.json")).ok()
+                    .and_then(|bytes| {
+                        let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                        serde_json::from_slice::<serde_json::Value>(json).ok()
+                    })
+                    .and_then(|config| config["paths"]["dataDir"].as_str().map(PathBuf::from))
+                    .filter(|data| data.is_absolute());
+                found.extend(chosen.map(|data| (data, label.clone())));
+                found.push((dir.join("data"), label));
+            }
+        }
+    }
+    found
 }
 
 fn chosen_data_dirs(folder: &Path) -> impl Iterator<Item = PathBuf> {
@@ -1206,11 +1291,10 @@ fn collect_sources(
         let Ok(canonical) = fs::canonicalize(&saves) else {
             continue;
         };
-        if !seen.insert(canonical) {
-            continue;
-        }
         let (slots, newest) = story_slots(&saves);
-        if slots > 0 {
+        // Only a usable folder counts as seen: reached through a junction the
+        // same saves are refused, and must not hide the real folder.
+        if slots > 0 && seen.insert(canonical) {
             found.push(SaveSource {
                 data_dir: dir,
                 label,
@@ -1727,6 +1811,78 @@ mod tests {
     }
 
     #[test]
+    fn saves_of_an_earlier_vodka_folder_are_found_and_brought_over_without_touching_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = temp.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("vodka-launcher.exe"), b"fixture").unwrap();
+            dir
+        };
+        let current = folder("VODKA 1.5").join("data");
+        let nested = folder("vodka-1.4.1/vodka-1.4.1").join("data");
+        let elsewhere = temp.path().join("my saves");
+        let config = serde_json::json!({ "paths": { "dataDir": elsewhere } });
+        fs::write(folder("old").join("launcher-config.json"), config.to_string()).unwrap();
+        // Not a VODKA folder: left alone.
+        fs::create_dir_all(temp.path().join("other/data")).unwrap();
+
+        let dirs = vodka_data_dirs(&[temp.path().to_owned()]);
+        for expected in [&current, &nested, &elsewhere] {
+            assert!(dirs.iter().any(|(dir, _)| dir == expected), "{}", expected.display());
+        }
+        assert!(!dirs.iter().any(|(dir, _)| dir.starts_with(temp.path().join("other"))));
+        assert_eq!(count_saves(&current), 0);
+        assert!(collect_sources(&current, dirs.clone(), None).is_empty());
+
+        let game = nested.join(TITLE).join("saves").join("0009000000000001").join("t");
+        let slot = save_layout::container_dir(&game, "SARC0001").join("v1");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("0"), b"save").unwrap();
+        fs::write(slot.join("manifest"), save_layout::manifest("SARC0001", "", &["story"])).unwrap();
+        let found = collect_sources(&current, dirs.clone(), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].data_dir, nested);
+        // Another folder that only links to these saves, looked at first.
+        #[cfg(windows)]
+        {
+            let linked = folder("a-lab").join("data");
+            fs::create_dir_all(linked.join(TITLE)).unwrap();
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+                .args([&linked, &nested].map(|dir| dir.join(TITLE).join("saves").to_string_lossy().replace('/', "\\")))
+                .output().unwrap();
+            assert!(made.status.success());
+            let mut dirs = dirs;
+            dirs.insert(0, (linked, "linked".into()));
+            let found = collect_sources(&current, dirs, None);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].data_dir, nested);
+        }
+        crate::save_import::import_saves(&nested, &current).unwrap();
+        assert_eq!(count_saves(&current), 1);
+        assert_eq!(count_saves(&nested), 1);
+    }
+
+    #[test]
+    fn shaders_count_as_prepared_only_with_a_nearly_full_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!shaders_prepared(temp.path()));
+        let fill = |upto: usize| {
+            for n in (0..256usize).step_by(32) {
+                let shard = temp.path().join("shaders").join(format!("{n:02x}"));
+                fs::create_dir_all(&shard).unwrap();
+                for entry in 0..upto {
+                    fs::write(shard.join(entry.to_string()), b"").unwrap();
+                }
+            }
+        };
+        fill(20);
+        assert!(!shaders_prepared(temp.path()));
+        fill(60);
+        assert!(shaders_prepared(temp.path()));
+    }
+
+    #[test]
     fn partial_bundled_shaders_are_reported_without_a_cleanup_action() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
@@ -1734,7 +1890,8 @@ mod tests {
         let mut config = Config::default();
         config.paths.shader_replace.clear();
         assert!(!RELEASE_SHADERS.is_empty());
-        assert!(!RELEASE_SHADERS.contains(&"64ea0f3428db6a24.pixel.dxil"));
+        // Retired in v1.4.1, shipped again since v1.5.0.
+        assert!(RELEASE_SHADERS.contains(&"64ea0f3428db6a24.pixel.dxil"));
         assert!(!RELEASE_SHADERS.contains(&"6697dff15287e544.compute.dxil"));
         for name in RELEASE_SHADERS {
             fs::write(dir.join(name), b"fixture").unwrap();
@@ -1829,20 +1986,27 @@ mod tests {
     #[test]
     fn six_gb_preset_check_accepts_one_level_down_lowspec() {
         let facts = Facts { vram_gb: 6.0, ..Facts::default() };
-        let ok1 = check_preset(&facts, "series-s", "1 level down").unwrap();
+        let ok1 = check_preset(&facts, "series-s", "1 level down", None).unwrap();
         assert_eq!(ok1.status, Status::Ok);
         assert!(ok1.detail.contains("−1 level"));
-        let ok2 = check_preset(&facts, "series-s", "2 levels down").unwrap();
+        let ok2 = check_preset(&facts, "series-s", "2 levels down", None).unwrap();
         assert_eq!(ok2.status, Status::Ok);
-        let warn = check_preset(&facts, "series-s", "default").unwrap();
+        let warn = check_preset(&facts, "series-s", "default", None).unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert!(warn.detail.contains("−1 level"));
 
         let four_gb = Facts { vram_gb: 4.0, ..Facts::default() };
-        let warn_4g = check_preset(&four_gb, "series-s", "1 level down").unwrap();
+        let warn_4g = check_preset(&four_gb, "series-s", "1 level down", None).unwrap();
         assert_eq!(warn_4g.status, Status::Warn);
         assert!(warn_4g.detail.contains("−2 levels"));
-        let ok_4g = check_preset(&four_gb, "series-s", "2 levels down").unwrap();
+        let ok_4g = check_preset(&four_gb, "series-s", "2 levels down", None).unwrap();
         assert_eq!(ok_4g.status, Status::Ok);
+
+        // The launcher's plan wins over the table: shared memory reports 0.5 GB.
+        let shared = Facts { vram_gb: 0.5, ..Facts::default() };
+        let plan = check_preset(&shared, "series-s", "1 level down", Some("1 level down")).unwrap();
+        assert_eq!(plan.status, Status::Ok);
+        let bad = check_preset(&facts, "series-s", "default", Some("nonsense")).unwrap();
+        assert_eq!(bad.status, Status::Warn);
     }
 }

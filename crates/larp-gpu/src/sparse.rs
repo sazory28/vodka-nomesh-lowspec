@@ -289,6 +289,11 @@ fn tier(device: &ID3D12Device) -> i32 {
     tier
 }
 
+/// Bytes of `class`'s chunks with memory.
+pub(crate) fn held(class: Class) -> u64 {
+    HELD[class as usize].load(Ordering::Relaxed)
+}
+
 /// A buffer of `class` was made whole where a reserved one was asked for (counted).
 pub(crate) fn whole(class: Class) {
     WHOLE[class as usize].fetch_add(1, Ordering::Relaxed);
@@ -347,6 +352,20 @@ impl Sparse {
     /// The buffer (its width the size asked for, on its chunk).
     pub(crate) fn resource(&self) -> &ID3D12Resource {
         &self.resource
+    }
+
+    /// By chunk, whether a span holds it (its memory stays whatever else
+    /// ends).
+    pub(crate) fn held_chunks(&self) -> Vec<bool> {
+        let mut held = vec![false; (self.width / self.chunk) as usize];
+        if let Some(e) = registry().buffers.get(&self.id) {
+            for (&c, k) in &e.chunks {
+                if k.users > 0 && let Some(h) = held.get_mut(c as usize) {
+                    *h = true;
+                }
+            }
+        }
+        held
     }
 
     /// A span of the `len` bytes at `at` (from its start): every chunk they touch counts a user

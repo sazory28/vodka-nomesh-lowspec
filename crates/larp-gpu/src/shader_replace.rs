@@ -196,6 +196,23 @@ fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u3
     amd && wine && wave == 64 && null == 999_999 && heap_view == 606_783
 }
 
+// #2811: NVIDIA drivers (RTX 20-50, drivers 566-621) can return stale b0 root constants when
+// a pixel shader in a native mesh-shader pipeline reads user-data rows at compile-time constant
+// indices. All AMD GPUs and all NVIDIA NoMesh GPUs (VS+PS emulated mesh path) are unaffected.
+const NVIDIA_MESH_USER_ZERO_GUARDED: &[ReplacementKey] = &[
+    (ReplacementHash(0x64ea_0f34_28db_6a24), "pixel"),
+    (ReplacementHash(0x6539_386a_badf_88c7), "pixel"),
+    (ReplacementHash(0x43e2_4028_d4a1_faef), "pixel"),
+    (ReplacementHash(0x43fc_2af1_f709_20f1), "pixel"),
+    (ReplacementHash(0x456f_02b5_2910_aabc), "pixel"),
+    (ReplacementHash(0x8906_9e13_1eab_ee03), "pixel"),
+    (ReplacementHash(0x271a_87c5_4ac6_48a5), "pixel"),
+];
+
+fn graphics_user_zero_supported(key: ReplacementKey, nvidia: bool, mesh_emulation: bool) -> bool {
+    !(nvidia && !mesh_emulation && NVIDIA_MESH_USER_ZERO_GUARDED.contains(&key))
+}
+
 // #939 (ly05010419, LarpCity #5603): only bypass the Blackwell workaround
 // for the known structured -O3 build (DXC 1.8.2502.11, cs_6_6, -Qstrip_reflect).
 // load() validates the container and recalculates this digest. Older packs,
@@ -340,6 +357,13 @@ impl Replacements {
             larp_shader::emit::host_max_wave(),
             larp_shader::emit::view_heap_limit(),
             larp_shader::emit::heap_view_slot(),
+        ) {
+            return None;
+        }
+        if !graphics_user_zero_supported(
+            key,
+            larp_shader::emit::host_nvidia(),
+            larp_shader::emit::mesh_emulation(),
         ) {
             return None;
         }
@@ -1192,7 +1216,10 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{File, ReplacementHash, Replacements, SHADOW, key, needs_shadow_od, retired};
+    use super::{
+        File, NVIDIA_MESH_USER_ZERO_GUARDED, ReplacementHash, Replacements, SHADOW,
+        graphics_user_zero_supported, key, needs_shadow_od, retired,
+    };
     use std::sync::OnceLock;
 
     #[test]
@@ -1393,6 +1420,20 @@ mod tests {
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
+        assert!(!retired("43e24028d4a1faef.pixel.dxil"));
+        assert!(!retired("64ea0f3428db6a24.pixel.dxil"));
+    }
+
+    #[test]
+    fn graphics_user_zero_guard_allows_amd_and_nvidia_nomesh_but_skips_nvidia_native_mesh() {
+        for &k in NVIDIA_MESH_USER_ZERO_GUARDED {
+            assert!(graphics_user_zero_supported(k, false, false)); // AMD native mesh (RDNA 2+)
+            assert!(graphics_user_zero_supported(k, false, true));  // AMD NoMesh (RDNA 1 / Vega / Polaris)
+            assert!(graphics_user_zero_supported(k, true, true));   // NVIDIA NoMesh (GTX 10xx/16xx)
+            assert!(!graphics_user_zero_supported(k, true, false)); // NVIDIA native mesh (RTX 20-50, #2811)
+        }
+        let unguarded = (ReplacementHash(0x6318_f669_e4f1_7d65), "pixel");
+        assert!(graphics_user_zero_supported(unguarded, true, false));
     }
 
     #[test]

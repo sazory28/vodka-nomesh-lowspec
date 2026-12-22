@@ -78,6 +78,7 @@ export interface LaunchOptions {
   lowspecMinimalBvh: boolean
   lowspecShadowMesh: 'off' | 'extended' | 'far' | 'all'
   lowspecAmbientProfile: 'stock' | 'balanced' | 'performance'
+  lowspecMeshProfile: 'auto' | 'grouped' | 'safe'
   lowspecMeshSlots: number
   lowspecStreamLargePct: number
   lowspecCopyCapPct: number
@@ -150,6 +151,7 @@ export interface Hardware {
   driver?: string
   driverVersion?: string
   additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
+  cpu?: string | null
   physicalCores?: number | null
   logicalCores: number
   ramBytes?: number | null

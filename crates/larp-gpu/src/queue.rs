@@ -42,19 +42,19 @@ struct Queue {
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
 /// One thing a waiting queue holds back.
-enum Held {
+enum Held<L = crate::list::Detached, F = crate::fence::FenceRef, V = crate::list::ValueWait> {
     /// The queue waits for the fence to reach the value.
-    Wait(crate::fence::FenceRef, u64),
+    Wait(F, u64),
     /// A list of the next submission waits for a memory value.
-    Value(crate::list::ValueWait),
+    Value(V),
     /// A submission: the lists' host sides, taken from the title's lists
     /// (which it may reset meanwhile), and the order they run in; and per
     /// host queue (`crate::queues`) the fence value from which the card has
     /// run what came before the bottom-of-pipe write that met a wait before
     /// it ([`value_met`]; 0: none).
-    Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
+    Run(Vec<L>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
-    Signal(crate::fence::FenceRef, u64),
+    Signal(F, u64),
 }
 
 /// The queues that hold something (their addresses). A queue is taken off
@@ -544,18 +544,11 @@ fn drain_held(all: bool) {
                             }
                         }
                     }
-                    Held::Run(lists, order, after) => {
+                    Held::Run(mut lists, mut order, mut after) => {
                         // Diagnostics: the fed heap's check names the
                         // lists a released part (`crate::heapfeed::Released`).
                         #[cfg(feature = "diagnostics")]
                         let _released = crate::heapfeed::Released::part();
-                        #[cfg(feature = "diagnostics")]
-                        crate::capture::op(q, || {
-                            format!(
-                                "RUN held submission of {} lists (forced {all})",
-                                order.len()
-                            )
-                        });
                         // Diagnostics: the part behind this one stands at
                         // waits that are met already, so the two could have
                         // been one host submission (one wait for the card,
@@ -577,9 +570,48 @@ fn drain_held(all: bool) {
                             // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
-                            host.execute_late(lists, order, crate::queues::for_kind(kind), after);
+                            let host_q = crate::queues::for_kind(kind);
+                            if queue_coalesce_enabled() {
+                                let other_q = crate::queues::other(host_q);
+                                let other_done = host.completed_fence(other_q);
+                                coalesce_held_runs(
+                                    &mut held,
+                                    &mut lists,
+                                    &mut order,
+                                    &mut after,
+                                    all,
+                                    other_q,
+                                    other_done,
+                                    |fence| crate::fence::value(fence.as_this()),
+                                    |wait| wait.met(),
+                                    crate::host::late_met_peek,
+                                    crate::host::record_late_met,
+                                    |cur, next| {
+                                        let cur_hosts: smallvec::SmallVec<[&crate::host::HostList; 16]> =
+                                            cur.iter().map(|d| d.host()).collect();
+                                        let next_hosts: smallvec::SmallVec<[&crate::host::HostList; 16]> =
+                                            next.iter().map(|d| d.host()).collect();
+                                        crate::host::coalesce_blocked(&cur_hosts, &next_hosts)
+                                    },
+                                );
+                            }
+                            #[cfg(feature = "diagnostics")]
+                            crate::capture::op(q, || {
+                                format!(
+                                    "RUN held submission of {} lists (forced {all})",
+                                    order.len()
+                                )
+                            });
+                            host.execute_late(lists, order, host_q, after);
                         } else {
                             let _ = after;
+                            #[cfg(feature = "diagnostics")]
+                            crate::capture::op(q, || {
+                                format!(
+                                    "RUN held submission of {} lists (forced {all})",
+                                    order.len()
+                                )
+                            });
                             let ran = {
                                 let runs: Vec<&crate::host::HostList> =
                                     order.iter().map(|&i| lists[i].host()).collect();
@@ -678,6 +710,127 @@ pub(crate) fn held_report() -> Vec<String> {
         ));
     }
     lines
+}
+
+/// Maximum total command lists combined into a single coalesced `Held::Run`
+/// flight so forced drains stay bounded and device-removal diagnostics stay
+/// granular.
+const COALESCE_MAX_LISTS: usize = 32;
+
+fn queue_coalesce_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_QUEUE_COALESCE").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+/// Whether a following ready `Held::Run` can be coalesced into the current
+/// flight without adding an unsatisfied cross-queue wait or exceeding
+/// [`COALESCE_MAX_LISTS`]. Returns `false` when `other_done` is `None` (device
+/// removed).
+fn can_coalesce_run(
+    current_lists: usize,
+    next_lists: usize,
+    current_after: [u64; 2],
+    extra_after: [u64; 2],
+    next_after: [u64; 2],
+    other_q: usize,
+    other_done: Option<u64>,
+) -> bool {
+    let Some(other_done) = other_done else {
+        return false;
+    };
+    if current_lists.saturating_add(next_lists) > COALESCE_MAX_LISTS {
+        return false;
+    }
+    let req_other = extra_after[other_q].max(next_after[other_q]);
+    req_other <= current_after[other_q].max(other_done)
+}
+
+/// Coalesces immediately following ready `Held::Run` parts on a queue whenever
+/// their cross-queue fence requirement is already satisfied, the combined batch
+/// stays within [`COALESCE_MAX_LISTS`], and `blocked(lists, next_lists)` does
+/// not detect a write-to-CPU-read hazard or opaque `Step::Run`.
+#[allow(clippy::too_many_arguments)]
+fn coalesce_held_runs<L, F, V>(
+    held: &mut VecDeque<Held<L, F, V>>,
+    lists: &mut Vec<L>,
+    order: &mut Vec<usize>,
+    after: &mut [u64; 2],
+    all: bool,
+    other_q: usize,
+    other_done: Option<u64>,
+    mut fence_val: impl FnMut(&F) -> u64,
+    mut wait_met: impl FnMut(&V) -> bool,
+    mut late_peek: impl FnMut(&V) -> Option<([u64; 2], Option<bool>)>,
+    mut record_late: impl FnMut(Option<bool>),
+    mut blocked: impl FnMut(&[L], &[L]) -> bool,
+) {
+    loop {
+        let mut extra_after = [0u64; 2];
+        let mut late_marks: smallvec::SmallVec<[Option<bool>; 4]> = smallvec::SmallVec::new();
+        let mut prefix_waits = 0usize;
+        let mut can_merge = false;
+        while let Some(item) = held.get(prefix_waits) {
+            match item {
+                Held::Wait(fence, value) => {
+                    if !all && fence_val(fence) < *value {
+                        break;
+                    }
+                    prefix_waits += 1;
+                }
+                Held::Value(wait) => {
+                    if wait_met(wait) {
+                        prefix_waits += 1;
+                    } else if let Some((a, marked)) = late_peek(wait) {
+                        for (e, v) in extra_after.iter_mut().zip(a) {
+                            *e = (*e).max(v);
+                        }
+                        late_marks.push(marked);
+                        prefix_waits += 1;
+                    } else {
+                        break;
+                    }
+                }
+                Held::Run(next_lists, _, next_after) => {
+                    can_merge = can_coalesce_run(
+                        lists.len(),
+                        next_lists.len(),
+                        *after,
+                        extra_after,
+                        *next_after,
+                        other_q,
+                        other_done,
+                    ) && !blocked(lists, next_lists);
+                    break;
+                }
+                Held::Signal(..) => break,
+            }
+        }
+        if !can_merge {
+            break;
+        }
+        for marked in late_marks {
+            record_late(marked);
+        }
+        for _ in 0..prefix_waits {
+            held.pop_front();
+        }
+        if let Some(Held::Run(next_lists, next_order, next_after)) = held.pop_front() {
+            let base = lists.len();
+            lists.extend(next_lists);
+            order.extend(next_order.into_iter().map(|i| i + base));
+            for (a, b) in after.iter_mut().zip(extra_after) {
+                *a = (*a).max(b);
+            }
+            for (a, b) in after.iter_mut().zip(next_after) {
+                *a = (*a).max(b);
+            }
+        }
+    }
 }
 
 /// Whether a queue may pass `wait`: memory holds the value, or, with
@@ -1376,5 +1529,92 @@ mod tests {
         assert_eq!(release_com(q), 0);
         assert_eq!(refs(gate), 1, "releasing the queue drops held fence references");
         assert_eq!(release_com(gate), 0);
+    }
+
+    #[test]
+    fn coalesce_gate_enforces_cross_queue_fence_device_removal_and_batch_cap() {
+        let other_q = 1;
+        assert!(!can_coalesce_run(2, 2, [5, 10], [0, 0], [0, 12], other_q, Some(11)));
+        assert!(!can_coalesce_run(2, 2, [5, 10], [0, 13], [0, 10], other_q, Some(11)));
+        assert!(can_coalesce_run(2, 2, [5, 12], [0, 11], [0, 12], other_q, Some(9)));
+        assert!(can_coalesce_run(2, 2, [5, 8], [0, 11], [0, 10], other_q, Some(11)));
+        assert!(can_coalesce_run(2, 2, [5, 8], [99, 0], [120, 8], other_q, Some(8)));
+        assert!(!can_coalesce_run(2, 2, [0, 0], [0, 0], [0, 0], other_q, None));
+        assert!(can_coalesce_run(COALESCE_MAX_LISTS - 4, 4, [0, 0], [0, 0], [0, 0], other_q, Some(0)));
+        assert!(!can_coalesce_run(COALESCE_MAX_LISTS - 3, 4, [0, 0], [0, 0], [0, 0], other_q, Some(0)));
+    }
+
+    #[test]
+    fn coalesce_queue_rebases_order_counts_wait_once_preserves_signal_and_leaves_unmet_untouched() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum MockWait {
+            LateMet([u64; 2], Option<bool>),
+            Unmet,
+        }
+
+        let mut lists = vec!["A0", "A1"];
+        let mut order = vec![1usize, 0];
+        let mut after = [3u64, 5];
+        let mut held: VecDeque<Held<&'static str, u32, MockWait>> = VecDeque::from([
+            Held::Value(MockWait::LateMet([4, 5], Some(true))),
+            Held::Run(vec!["B0", "B1"], vec![1, 0], [6, 4]),
+            Held::Signal(99, 7),
+            Held::Run(vec!["C0"], vec![0], [0, 0]),
+        ]);
+        let mut recorded = Vec::new();
+        coalesce_held_runs(
+            &mut held,
+            &mut lists,
+            &mut order,
+            &mut after,
+            false,
+            1,
+            Some(5),
+            |_| 0,
+            |_| false,
+            |w| match w {
+                MockWait::LateMet(a, m) => Some((*a, *m)),
+                MockWait::Unmet => None,
+            },
+            |m| recorded.push(m),
+            |_, _| false,
+        );
+        assert_eq!(lists, vec!["A0", "A1", "B0", "B1"]);
+        assert_eq!(order, vec![1, 0, 3, 2]);
+        assert_eq!(after, [6, 5]);
+        assert_eq!(recorded, vec![Some(true)]);
+        assert_eq!(held.len(), 2);
+        assert!(matches!(held.front(), Some(Held::Signal(99, 7))));
+
+        let mut lists = vec!["A0"];
+        let mut order = vec![0usize];
+        let mut after = [0u64, 0];
+        let mut held: VecDeque<Held<&'static str, u32, MockWait>> = VecDeque::from([
+            Held::Value(MockWait::Unmet),
+            Held::Run(vec!["B0"], vec![0], [0, 0]),
+            Held::Signal(99, 7),
+        ]);
+        let mut recorded = Vec::new();
+        coalesce_held_runs(
+            &mut held,
+            &mut lists,
+            &mut order,
+            &mut after,
+            true,
+            1,
+            Some(10),
+            |_| 0,
+            |_| false,
+            |w| match w {
+                MockWait::LateMet(a, m) => Some((*a, *m)),
+                MockWait::Unmet => None,
+            },
+            |m| recorded.push(m),
+            |_, _| false,
+        );
+        assert_eq!(lists, vec!["A0"]);
+        assert_eq!(order, vec![0]);
+        assert!(recorded.is_empty());
+        assert_eq!(held.len(), 3);
     }
 }

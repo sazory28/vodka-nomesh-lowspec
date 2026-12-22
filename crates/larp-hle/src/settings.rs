@@ -947,6 +947,12 @@ fn ask_render_scale(o: &Opt) {
     larp_gpu::dlss::ask_own_scale(env_render_scale().or_else(|| render_scale(o.def, o.written())));
 }
 
+/// `VODKA_RX_LOG_SETTINGS=1`: every apply logs the title's own values.
+fn log_title_settings() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VODKA_RX_LOG_SETTINGS").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
 /// values into `block`, which the title is about to make current; the
 /// title's own values read from it first where ours are not in it.
@@ -967,6 +973,8 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
+    // Diagnostic, off unless asked: what the title itself put in the block.
+    let mut heard = log_title_settings().then(Vec::new);
     for o in &mut s.opts {
         if o.def.key == "scaling_mode" {
             ask_render_scale(o);
@@ -975,6 +983,9 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        if let Some(list) = &mut heard {
+            list.push(format!("{}={was}", o.def.key));
+        }
         match o.written() {
             None => {
                 if first
@@ -1005,6 +1016,9 @@ pub unsafe fn applying(block: *mut u8) {
                 }
             }
         }
+    }
+    if let Some(list) = heard {
+        tracing::info!(first, "settings: the title's block before ours: {}", list.join(" "));
     }
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
@@ -1211,6 +1225,7 @@ pub unsafe fn updating(manager: usize) {
 pub unsafe fn asking(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
+    tour::step();
     if !QUEUED.load(Ordering::Acquire) {
         return;
     }
@@ -1309,6 +1324,159 @@ pub unsafe fn asking(manager: usize) {
         }
     );
     drop(copy);
+}
+
+/// A measurement, off unless asked: while the file `VODKA_RX_SETTING_TOUR`
+/// names exists, one of the title's options at a time is changed for
+/// [`tour::STEP`] and put back for as long, over and over, each change
+/// logged, so the card's times of both can be told apart from one place.
+/// The file may name the options, a `key=choice` a line, and the seconds
+/// (`step=20`); without any it is [`tour::ROUTE`].
+/// The options go back to what they were once the file is gone, and
+/// nothing is saved.
+mod tour {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    pub(super) const STEP: Duration = Duration::from_secs(12);
+
+    /// Only options that take effect at once ([`When::Now`]), by key and
+    /// the choice they are lowered to.
+    pub(super) const ROUTE: [(&str, &str); 8] = [
+        ("volumetrics_quality", "high"),
+        ("volumetrics_quality", "low"),
+        ("water_quality", "high"),
+        ("water_quality", "low"),
+        ("alpha_transmission", "low"),
+        ("lighting_quality", "low"),
+        ("decal_quality", "low"),
+        ("particle_quality", "low"),
+    ];
+
+    /// The file's text as seconds a phase and the route. Options that do
+    /// not take effect at once and choices that are not there are left out.
+    pub(super) fn read(text: &str) -> (Duration, Vec<(&'static str, usize)>) {
+        let choice = |key: &str, to: &str| {
+            let def = SETTINGS.iter().find(|d| d.key == key && d.when == When::Now && d.target.in_block())?;
+            Some((def.key, def.choices.iter().position(|c| c.text == to)?))
+        };
+        let mut step = STEP;
+        let mut route = Vec::new();
+        for (key, to) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (key, to) = (key.trim(), to.trim());
+            if key == "step" {
+                step = to.parse().map_or(step, |s: u64| Duration::from_secs(s.clamp(2, 600)));
+            } else {
+                route.extend(choice(key, to));
+            }
+        }
+        if route.is_empty() {
+            route.extend(ROUTE.iter().filter_map(|(key, to)| choice(key, to)));
+        }
+        (step, route)
+    }
+
+    #[derive(Default)]
+    struct Tour {
+        looked: Option<Instant>,
+        changed: Option<Instant>,
+        /// Phases begun: even ones are the title's own values.
+        phase: usize,
+        /// The option lowered now, and what it ran with before.
+        lowered: Option<(usize, Pick)>,
+    }
+
+    fn path() -> Option<&'static Path> {
+        static AT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        AT.get_or_init(|| std::env::var_os("VODKA_RX_SETTING_TOUR").filter(|v| !v.is_empty()).map(PathBuf::from)).as_deref()
+    }
+
+    /// The option lowered in phase `phase`, if it is not one of the
+    /// title's own values.
+    pub(super) fn at(phase: usize, route: usize) -> Option<usize> {
+        (phase % 2 == 1 && route > 0).then(|| phase / 2 % route)
+    }
+
+    /// Each time the manager's condition is asked (every frame).
+    pub(super) fn step() {
+        static TOUR: Mutex<Option<Tour>> = Mutex::new(None);
+        let Some(path) = path() else { return };
+        let mut tour = TOUR.lock().unwrap_or_else(|e| e.into_inner());
+        let t = tour.get_or_insert_with(Tour::default);
+        let now = Instant::now();
+        if t.looked.is_some_and(|l| now - l < Duration::from_millis(500)) {
+            return;
+        }
+        t.looked = Some(now);
+        let text = std::fs::read_to_string(path);
+        let on = text.is_ok();
+        let (length, route) = read(&text.unwrap_or_default());
+        if on && t.changed.is_some_and(|c| now - c < length) || !on && t.changed.is_none() {
+            return;
+        }
+        // One change at a time: the last is with the title first.
+        if QUEUED.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = state();
+        let Some(s) = guard.as_mut() else { return };
+        if let Some((i, pick)) = t.lowered.take() {
+            s.opts[i].queued = Some(pick);
+            QUEUED.store(true, Ordering::Release);
+        }
+        if !on {
+            tracing::info!("settings tour: over, the title's own values are back");
+            t.changed = None;
+            t.phase = 0;
+            return;
+        }
+        if let Some(r) = at(t.phase, route.len()) {
+            let (key, choice) = route[r];
+            let found = s.opts.iter().position(|o| o.def.key == key && o.env.is_none());
+            let to = found.map_or("", |i| s.opts[i].def.choices[choice].text);
+            if let Some(i) = found {
+                t.lowered = Some((i, s.opts[i].running));
+                s.opts[i].queued = Some(Some(choice));
+                QUEUED.store(true, Ordering::Release);
+                tracing::info!(phase = t.phase, "settings tour: {key}={to}");
+            } else {
+                tracing::warn!(phase = t.phase, "settings tour: {key}={to} cannot be set, left as it is");
+            }
+        } else {
+            tracing::info!(phase = t.phase, "settings tour: base");
+        }
+        t.phase += 1;
+        t.changed = Some(now);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_route_names_options_and_choices_that_take_effect_at_once() {
+            for (key, to) in ROUTE {
+                let def = SETTINGS.iter().find(|d| d.key == key).expect(key);
+                assert!(def.target.in_block() && def.when == When::Now, "{key}");
+                assert!(def.choices.iter().any(|c| c.text == to), "{key}={to}");
+            }
+        }
+
+        #[test]
+        fn every_other_phase_is_the_titles_own_and_the_route_comes_round() {
+            assert_eq!([0, 1, 2, 3].map(|p| at(p, 8)), [None, Some(0), None, Some(1)]);
+            assert_eq!([15, 16, 17].map(|p| at(p, 8)), [Some(7), None, Some(0)]);
+            assert_eq!(at(1, 0), None);
+        }
+
+        #[test]
+        fn the_file_names_the_route_and_what_cannot_be_set_live_is_left_out() {
+            let (step, route) = read("step=20\r\nimposter_quality=ultra\nmirror_quality=low\nimposter_quality=nope\nx=1\n");
+            assert_eq!((step, route), (Duration::from_secs(20), vec![("imposter_quality", 3)]));
+            let (step, route) = read("medicion temporal");
+            assert_eq!((step, route.len()), (STEP, ROUTE.len()));
+        }
+    }
 }
 
 /// The calling thread, for the log.

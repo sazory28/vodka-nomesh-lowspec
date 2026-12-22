@@ -153,6 +153,7 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU, flushing any pending emulated mesh batch first.
+#[track_caller]
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     let this = thin::for_external(this);
     let Some(list) = host_list_raw(this) else { return };
@@ -224,6 +225,7 @@ fn host_list_raw<'a>(this: This) -> Option<&'a crate::host::HostList> {
 /// The host list behind a title list, if there is a host GPU. Flushes any
 /// pending emulated mesh batch so subsequent barriers, copies, clears,
 /// queries, or non-mesh draws observe exact command order.
+#[track_caller]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     let list = host_list_raw(thin::for_external(this))?;
     list.flush_mesh_emu();

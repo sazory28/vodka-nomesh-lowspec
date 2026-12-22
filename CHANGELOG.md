@@ -1,5 +1,23 @@
 # Changelog
 
+## LowSpec 1.5.0 - Geometry batching for GPUs without mesh shaders, branch flicker fix, 7 GPU shaders & simpler launcher
+
+> **Shader cache impact**: **0 % `VSH2` invalidation** (`crates/larp-shader` is unchanged from `v1.4.1`). The first start can still build some graphics pipelines in the menu.
+
+### Engine
+- **Grouped geometry (`mesh_emu.rs`, `draw.rs`, `pipeline/host.rs`, `host.rs`)**: 64 ring slots of 4 MiB with joined dispatches, combined stores and compact output (`VODKA_RX_MESH_SLOTS=64`, `LARP_MESH_EMU_MB=4`, `VODKA_RX_MESH_JOIN=1`, `VODKA_RX_MESH_STORES=1`, `VODKA_RX_GEOMETRY_COMPACT=1`). Same image settings, higher FPS in dense scenes. Measured on an RX 5600 XT 6 GB over similar, not identical, routes: 6000-7000 draws `25.6 -> 28.3`, 7000-8000 draws `23.9 -> 28.9`, above 8000 draws `22.7 -> 26.6` FPS.
+- **Fixed branches flickering at medium distance**: indirect mesh draws larger than one ring slot were cut short. They are now split over as many slots as they need. A built-in list of known large draws (`mesh_groups_seed.txt`) is merged with what each PC learns.
+- **Adjacent command list coalescing (`#4089`)**, retained-stack deduplication and descriptor spin yielding reduce submission work.
+- **Video memory**: a short grace margin (`cardmem.rs`) and filtered texture events (`#4088`) avoid needless texture downgrades on brief budget drops.
+- **7 new pixel shader replacements** (`43e24028d4a1faef`, `43fc2af1f70920f1`, `456f02b52910aabc`, `64ea0f3428db6a24`, `6539386abadf88c7`, `89069e131eabee03`, `271a87c54ac648a5`), 1M and `heap-2097152`: `322` files / `252` DXIL containers. The first five come from `skuza-oss/vodka`. No 16-bit types; the NVIDIA native mesh guard (`#2811`) is kept.
+
+### Launcher
+- **Three choices computed for each PC** (Recommended, More FPS, Better image), manual settings folded away, and safe settings for a game that crashes or does not start. The recommended settings are applied once, only if nobody has changed them.
+- **Geometry batching by card**: on for the RX 5600 XT (tested) and, untested, for the RX 5600/5700/5700 XT and GTX 1060 6 GB/1070/1070 Ti/1080/1080 Ti. If the GPU fails on an untested card, the launcher returns that card to safe values.
+- **Prepare everything**: downloads the needed components and prepares the shaders in one step. Downloads retry when the connection fails.
+- **Bring my saves**: finds saves of earlier VODKA folders and copies them after a backup; the old folder is not changed. Saves reached through a folder link are found too.
+- **Memory gauge** that warns when the chosen settings are too much for the card.
+
 ## LowSpec 1.4.1 - Hotfix: fix `Invalid value for Draw distance scale` on Apply / Reset in Smart Launcher (`vodka.exe` unchanged)
 
 > **Shader cache impact**: **0 % invalidation** (`vodka.exe` and `shader-replace/` are 100 % unchanged from `v1.4.0`). Existing `v1.4.0` users only need to replace `vodka-launcher.exe`.

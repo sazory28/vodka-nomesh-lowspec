@@ -471,6 +471,18 @@ fn transfer_problem(error: &(dyn std::error::Error + 'static)) -> String {
     if connection { "Connection failed." } else { "Network request failed." }.into()
 }
 
+/// Tries again after a failure that `passing` calls temporary: the first
+/// name lookup of a session can fail and the next one work.
+fn again<T, E>(retries: usize, pause: Duration, passing: impl Fn(&E) -> bool, mut run: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    for _ in 0..retries {
+        match run() {
+            Err(error) if passing(&error) => std::thread::sleep(pause),
+            done => return done,
+        }
+    }
+    run()
+}
+
 fn download(
     app: &AppHandle,
     client: &Client,
@@ -482,9 +494,7 @@ fn download(
     let problem = |error: &(dyn std::error::Error + 'static)| {
         anyhow::anyhow!("Could not download {}. {}", package.title, transfer_problem(error))
     };
-    let mut response = client
-        .get(url)
-        .send()
+    let mut response = again(2, Duration::from_secs(2), reqwest::Error::is_connect, || client.get(url).send())
         .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|error| problem(&error))?;
     let total = response.content_length();
@@ -691,6 +701,22 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_passing_failure_is_tried_again() {
+        let attempt = |fail: usize, passing: bool| {
+            let mut calls = 0;
+            let done = again(2, Duration::ZERO, |_: &()| passing, || {
+                calls += 1;
+                if calls > fail { Ok(()) } else { Err(()) }
+            });
+            (done.is_ok(), calls)
+        };
+        assert_eq!(attempt(0, true), (true, 1));
+        assert_eq!(attempt(2, true), (true, 3));
+        assert_eq!(attempt(9, true), (false, 3));
+        assert_eq!(attempt(1, false), (false, 1));
+    }
 
     #[test]
     fn download_errors_show_a_stable_reason_without_network_details() {

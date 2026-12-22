@@ -159,7 +159,7 @@ test('the Play page keeps preparation results and cancellation available while t
   const render = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
   const state = {
     tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
-    renderQuickGraphicsInner: () => 'QUICK',
+    renderQuickGraphicsInner: () => 'QUICK', renderSavesOffer: () => '', renderGetReady: () => '',
   }
   runInNewContext(ts.transpileModule(render.getText(), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
@@ -385,7 +385,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     setupChecks: [{ fix: true }], isBulkSetupFix: () => true,
     config: { paths: { gameDir: 'F:/old', larpExe: 'F:/vodka.exe' } },
     pathFields: [{ key: 'gameDir', label: 'Game Folder' }], updateInstalling: false, updateRevision: 0,
-    tab: 'Play', capturingBind: {}, runtimeBusy: false, runtimeRequest: 0, renderPane() {},
+    tab: 'Play', capturingBind: {}, runtimeBusy: false, runtimeRequest: 0, runtimesChecked: false, applyRecommendedOnce() {}, activeLowSpecPreset: () => null, setPackages(next) { state.packages = next }, renderPane() {},
     el(id) {
       if (id === 'notice') return host
       if (id === 'canvas') return canvas

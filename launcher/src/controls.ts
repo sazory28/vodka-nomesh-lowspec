@@ -415,6 +415,17 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'lowspecMeshProfile',
+    label: 'Geometry batching',
+    description: 'Auto uses the faster grouped path on RX 5600/5700 and GTX 1060 6 GB to 1080 Ti, and returns to Safe if the GPU fails on a card not tested yet. Choose Safe if objects are missing. The slot count below applies only to Safe.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['grouped', 'Grouped (faster)'],
+      ['safe', 'Safe'],
+    ],
+  },
+  {
     key: 'lowspecMeshSlots',
     label: 'Emulated mesh ring slots',
     description: 'Lower counts save VRAM on 4–6 GB GPUs; higher counts add frame headroom.',
@@ -643,6 +654,7 @@ export const lowspecEngineFields: string[] = [
   'lowspecMinimalBvh',
   'lowspecShadowMesh',
   'lowspecAmbientProfile',
+  'lowspecMeshProfile',
   'lowspecMeshSlots',
   'lowspecStreamLargePct',
   'lowspecCopyCapPct',

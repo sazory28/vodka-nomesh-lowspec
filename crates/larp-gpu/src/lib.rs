@@ -95,6 +95,7 @@ mod fillclose;
 mod formatviews;
 mod hairtables;
 mod halves;
+mod slim;
 mod host;
 mod indirect;
 pub mod list;
@@ -128,6 +129,7 @@ mod safecopy;
 mod staging;
 mod ambient;
 mod mesh_emu;
+mod order_free;
 mod benchmark;
 #[cfg(feature = "diagnostics")]
 mod nullviews;

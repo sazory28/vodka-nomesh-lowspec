@@ -747,6 +747,15 @@ impl Stage {
             && !self.heap_structures && !self.walks_listed
     }
 
+    /// [`Self::mesh_batch_safe`], but it may store through the views of its tables. For a
+    /// pixel stage only, and one whose stores do not depend on the draws' order.
+    fn mesh_batch_stores(&self) -> bool {
+        let t = self.translated();
+        crate::order_free::listed(&self.shader.hash) && !t.stores_by_address && self.root_uavs.is_empty()
+            && !self.plan.memory && !self.plan.structures
+            && !self.heap_structures && !self.walks_listed
+    }
+
     pub(crate) fn translated(&self) -> &Translated {
         if self.quad {
             self.shader.quad_translated()
@@ -795,8 +804,11 @@ pub(crate) struct FusedMeshPipeline {
 }
 
 pub(crate) struct EmulatedMeshPipeline {
+    pub(crate) emu_id: u32,
     pub(crate) pruned_outputs: bool,
     pub(crate) batch_safe: bool,
+    /// Not `batch_safe` only because its pixel shader stores through its tables' views.
+    pub(crate) pixel_stores: bool,
     pub(crate) fast_indirect_safe: bool,
     pub(crate) info: larp_shader::emit::MeshEmu,
     pub(crate) cs_pso: ID3D12PipelineState,
@@ -1773,6 +1785,7 @@ impl HostPipeline {
                 })
             })();
             let batch_safe = cs_stage.mesh_batch_safe() && gfx_bound.iter().all(Stage::mesh_batch_safe);
+            let pixel_stores = !batch_safe && cs_stage.mesh_batch_safe() && gfx_bound.iter().all(|s| s.mesh_batch_safe() || s.mesh_batch_stores());
             let fast_indirect_safe = batch_safe && fast.as_ref().is_some_and(|f| f.gfx_stages.iter().all(Stage::mesh_batch_safe));
             let indirect = crate::indirect::PipelineFlags::new(&gfx_bound);
             return Some(HostPipeline {
@@ -1797,8 +1810,10 @@ impl HostPipeline {
                 card_name: std::sync::OnceLock::new(),
                 group_base: None,
                 mesh_emu: Some(EmulatedMeshPipeline {
+                    emu_id: crate::mesh_emu::alloc_emu_id(shaders),
                     pruned_outputs,
                     batch_safe,
+                    pixel_stores,
                     fast_indirect_safe,
                     info: emu_meta,
                     cs_pso,

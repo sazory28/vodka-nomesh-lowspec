@@ -4,9 +4,11 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import {
+  cpuClass,
   effectiveVramGb,
+  gpuPerformance,
   recommend,
-  supportsDlss,
+  supportsDlss, tune, memoryFit,
   supportsNativeFsr4,
   supportsNativeMesh,
   supportsNativeRt,
@@ -38,22 +40,31 @@ test('RX 5600 XT 6 GB gets the validated LowSpec v1.4.0 profile (Extended shadow
   assert.equal(plan.limited, false)
 })
 
-test('Pascal cannot be assigned DLSS, even with 11 GiB, and uses Extended NoMesh shadows', () => {
-  for (const [gpu, gb] of [['GTX 1060', 6], ['GTX 1070', 8], ['GTX 1080 Ti', 11]]) {
+test('Pascal cannot be assigned DLSS or HLX FSR 4, and its shadows follow its speed', () => {
+  for (const [gpu, gb, preset, shadows] of [
+    ['GTX 1060', 6, 'performance', 'far'], ['GTX 1070', 8, 'performance', 'far'], ['GTX 1080 Ti', 11, 'balanced', 'extended'],
+  ]) {
     const hw = card(gpu, gb, 12, 16, 0x10de, { meshShaders: false, rayTracing: false })
     assert.equal(supportsDlss(hw), false)
     assert.equal(supportsNativeMesh(hw), false)
     const plan = recommend(hw)
     assert.equal(plan.upscaler, 'fsr')
-    assert.equal(plan.preset, 'balanced')
-    assert.equal(plan.shadowMesh, 'extended')
+    assert.equal(plan.preset, preset)
+    assert.equal(plan.shadowMesh, shadows)
+    assert.equal(plan.prefersHlxFsr4, false)
     assert.equal(plan.amdFastFp, false)
   }
 })
 
 test('RTX, RDNA2/3/4, 4 GB, UMA APUs, and CPU/RAM limits each pick tailored settings', () => {
-  assert.equal(recommend(card('RX 7900 XT', 20, 6)).preset, 'performance')
-  assert.equal(recommend(card('RX 7900 XT', 20, 16, 8)).preset, 'performance')
+  // A slow processor or little RAM lowers crowds and distance, not the picture.
+  for (const hw of [card('RX 7900 XT', 20, 6), card('RX 7900 XT', 20, 16, 8)]) {
+    const plan = recommend(hw)
+    assert.equal(plan.resolution, '1920x1080')
+    assert.equal(plan.drawScale, '70%')
+    assert.equal(plan.crowdDensity, '50%')
+    assert.equal(plan.limited, true)
+  }
   assert.equal(recommend(card('RX 580', 4)).preset, 'ultrasafe')
   assert.equal(recommend(card('RX 580', 4)).budget, 2500)
   assert.equal(recommend(card('RX 580', 4)).shadowMesh, 'far')
@@ -75,7 +86,8 @@ test('RTX, RDNA2/3/4, 4 GB, UMA APUs, and CPU/RAM limits each pick tailored sett
   assert.equal(rtx3060.preset, 'balanced')
   assert.equal(rtx3060.upscaler, 'dlss')
   assert.equal(rtx3060.shadowMesh, 'off')
-  assert.equal(rtx3060.resolution, '1920x1080')
+  assert.equal(rtx3060.resolution, '1664x936')
+  assert.equal(rtx3060.textureDetail, 'default')
 
   const rtx4070 = recommend(card('RTX 4070', 12, 12, 16, 0x10de, { meshShaders: true, rayTracing: true }))
   assert.equal(rtx4070.preset, 'quality')
@@ -102,6 +114,62 @@ test('unknown resources or unsupported machines get no automatic selection', () 
     card('Microsoft Basic Render Driver', 8), card('RX', NaN)]) {
     assert.equal(recommend(hw), null)
   }
+})
+
+test('speed and memory are judged apart: neither stands in for the other', () => {
+  const nv = (gpu, gb, extra = {}) => recommend(card(gpu, gb, 12, 16, 0x10de, { meshShaders: true, rayTracing: true, ...extra }))
+  const rx5600 = recommend(card('AMD Radeon RX 5600 XT', 5.98, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }))
+  // Same 6 GB, slower card: lighter picture, same memory settings.
+  const gtx1060 = nv('NVIDIA GeForce GTX 1060 6GB', 5.93, { meshShaders: false, rayTracing: false })
+  assert.equal(gtx1060.textureDetail, rx5600.textureDetail)
+  assert.equal(gtx1060.budget, rx5600.budget)
+  assert.ok(parseInt(gtx1060.drawScale) < parseInt(rx5600.drawScale))
+  // Fast cards with 8 to 10 GB are not held to a small card's picture.
+  assert.equal(nv('NVIDIA GeForce RTX 3080', 9.8).preset, 'quality')
+  assert.equal(nv('NVIDIA GeForce RTX 3070', 7.8).resolution, '1920x1080')
+  assert.equal(nv('NVIDIA GeForce RTX 4060', 7.8).resolution, '1920x1080')
+  // Plenty of shared memory does not make a built-in card fast.
+  const apu = recommend(card('AMD Radeon 780M Graphics', 0.5, 16, 31, 0x1002, {
+    uma: true, vramBudgetBytes: 15 * 2 ** 30, meshShaders: true, rayTracing: true, physicalCores: 8,
+  }))
+  assert.equal(apu.resolution, '1280x720')
+  assert.equal(apu.drawScale, '60%')
+  assert.equal(apu.textureDetail, '1 level down')
+  // A 3 GB card gets the lightest plan, marked as under the tested minimum.
+  const small = nv('NVIDIA GeForce GTX 1060 3GB', 2.95, { meshShaders: false, rayTracing: false })
+  assert.equal(small.preset, 'ultrasafe')
+  assert.equal(small.belowMinimum, true)
+  assert.equal(rx5600.belowMinimum, false)
+  assert.equal(recommend(card('GeForce GT 1030', 2, 12, 16, 0x10de)), null)
+})
+
+test('card names are read as drivers write them', () => {
+  const score = (gpu, extra = {}) => gpuPerformance({ gpu, vramBytes: 8 * 2 ** 30, ...extra })
+  assert.deepEqual(score('AMD Radeon RX 5600 XT'), { score: 1, known: true })
+  assert.ok(score('NVIDIA GeForce RTX 4070 Ti SUPER').score > score('NVIDIA GeForce RTX 4070 Ti').score)
+  assert.ok(score('NVIDIA GeForce RTX 4070 Ti').score > score('NVIDIA GeForce RTX 4070 SUPER').score)
+  assert.ok(score('NVIDIA GeForce RTX 3060 Laptop GPU').score < score('NVIDIA GeForce RTX 3060').score)
+  assert.ok(score('AMD Radeon RX 6600M').score < score('AMD Radeon RX 6600').score)
+  assert.equal(score('Radeon RX 580 Series').score, 0.6)
+  assert.equal(score('Radeon RX Vega 56').score, 0.9)
+  assert.equal(score('Intel(R) Arc(TM) B580 Graphics').score, 1.4)
+  assert.equal(score('AMD Radeon RX 9999 XT').known, false)
+  assert.equal(score('AMD Radeon(TM) Graphics', { uma: true }).known, false)
+})
+
+test('processors are told by cores, and old designs by name', () => {
+  const cpu = (name, physicalCores, logicalCores) => cpuClass({ cpu: name, physicalCores, logicalCores })
+  assert.equal(cpu('Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz', 6, 12), 'normal')
+  assert.equal(cpu('AMD Ryzen 5 5600X 6-Core Processor', 6, 12), 'normal')
+  assert.equal(cpu('13th Gen Intel(R) Core(TM) i7-13700K', 16, 24), 'normal')
+  assert.equal(cpu('Intel(R) Core(TM) i7-1165G7 @ 2.80GHz', 4, 8), 'older')
+  assert.equal(cpu('Intel(R) Core(TM) i3-10100F CPU @ 3.60GHz', 4, 8), 'older')
+  assert.equal(cpu('Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz', 6, 6), 'older')
+  assert.equal(cpu('AMD Ryzen 5 2600 Six-Core Processor', 6, 12), 'older')
+  assert.equal(cpu('Intel(R) Core(TM) i7-4770K CPU @ 3.50GHz', 4, 8), 'weak')
+  assert.equal(cpu('AMD FX(tm)-8350 Eight-Core Processor', 4, 8), 'weak')
+  assert.equal(cpu('Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz', 4, 4), 'weak')
+  assert.equal(cpu(undefined, 6, 12), 'normal')
 })
 
 const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')
@@ -152,7 +220,14 @@ function ui(hw) {
     definitions: new Map([['custom', { key: 'custom', launchOnly: false }]]),
     hardware: hw,
     recommend,
+    tune, memoryFit,
     supportsDlss,
+    compactGpuName: s => s,
+    notices: [],
+    setNotice(text) { state.notices.push(text) },
+    runtimesChecked: true,
+    settingsLoaded: true,
+    localStorage: { data: {}, getItem(k) { return this.data[k] ?? null }, setItem(k, v) { this.data[k] = v } },
     ready: true,
     hardwarePending: false,
     packages: ['fsr', 'helixsr'].map(id => ({ id, status: 'Verified' })),
@@ -176,11 +251,12 @@ function ui(hw) {
   return state
 }
 
-test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with PC Recommendation', async () => {
+test('the three choices show what is on, and Reset is unified with PC Recommendation', async () => {
   const s = ui(card('AMD Radeon RX 5600 XT', 6, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }))
   const html = s.renderLowSpecPresetBar()
   assert.match(html, /data-lowspec-preset="pc"/)
-  assert.match(html, /1664x936.*HLX FSR 4 Full.*Extended shadows.*80%.*65%/)
+  assert.deepEqual([...html.matchAll(/data-lowspec-preset="(\w+)"/g)].map(m => m[1]), ['pc', 'performance', 'quality'])
+  assert.match(html, /Custom settings.*1280×720/s)
   assert.equal(s.config.launch.resolution, '1280x720')
   assert.deepEqual(s.pendingSettingWrites, {})
 
@@ -193,14 +269,15 @@ test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with
   assert.equal(s.config.launch.lowspecFramePacing, false)
   assert.equal(s.config.launch.lazyPipelines, true)
   assert.equal(s.pendingSettingWrites.frame_generation, 'default')
-  assert.equal(s.activeLowSpecPreset(s.pcPreset()), 'pc')
+  assert.equal(s.activeLowSpecPreset(), 'pc')
+  assert.match(s.renderLowSpecPresetBar(), /1664×936 · HLX FSR 4 · quality/)
 
   // Mutate settings, then Reset recommended -> must restore the EXACT PC profile (HLX FSR 4 Full + Extended shadows!)
   s.values.draw_scale = '90%'
   s.config.launch.lowspecFsrVariant = 'standard'
   s.config.launch.lowspecShadowMesh = 'far'
   s.config.launch.lowspecFramePacing = true
-  assert.equal(s.activeLowSpecPreset(s.pcPreset()), null)
+  assert.equal(s.activeLowSpecPreset(), null)
 
   await s.resetAllToLowSpecRecommended()
   assert.equal(s.config.launch.lowspecFsrVariant, 'hlx-full')
@@ -210,7 +287,54 @@ test('preview shows HLX FSR 4 Full + Extended shadows, and Reset is unified with
   assert.equal(s.values.upscaler, 'fsr')
   assert.equal(s.values.draw_scale, '80%')
   assert.equal(s.values.custom, undefined)
-  assert.equal(s.activeLowSpecPreset(s.pcPreset()), 'pc')
+  assert.equal(s.activeLowSpecPreset(), 'pc')
+})
+
+test('the first start applies the recommendation once, and never over settings someone chose', async () => {
+  const fresh = () => {
+    const s = ui(card('AMD Radeon RX 5600 XT', 6, 12, 16, 0x1002, { meshShaders: false, rayTracing: false }))
+    s.config.launch = { ...s.boot.defaultLaunch, lowspecMeshProfile: 'auto' }
+    s.boot.defaultLaunch.lowspecMeshProfile = 'auto'
+    delete s.values.frame_generation
+    return s
+  }
+  const s = fresh()
+  s.runtimesChecked = false
+  await s.applyRecommendedOnce()
+  assert.deepEqual(s.pendingSettingWrites, {})
+  s.runtimesChecked = true
+  await s.applyRecommendedOnce()
+  assert.equal(s.activeLowSpecPreset(), 'pc')
+  assert.equal(s.notices.length, 1)
+
+  // Next start: back to the defaults by hand, and they stay.
+  const again = fresh()
+  again.localStorage.data = s.localStorage.data
+  await again.applyRecommendedOnce()
+  assert.deepEqual(again.pendingSettingWrites, {})
+
+  for (const touch of [x => { x.config.launch.resolution = '1920x1080' }, x => { x.values.draw_scale = '100%' }]) {
+    const own = fresh()
+    touch(own)
+    await own.applyRecommendedOnce()
+    assert.deepEqual(own.pendingSettingWrites, {})
+    assert.equal(own.notices.length, 0)
+  }
+})
+
+test('faster and prettier move one step and stay within the memory of the card', () => {
+  for (const hw of [card('GTX 1050 Ti', 4, 8, 16, 0x10de), card('RX 5600 XT', 6), card('RX 5700 XT', 8), card('RTX 4070', 12, 12, 16, 0x10de)]) {
+    const plan = recommend(hw)
+    const fast = tune(plan, 'performance')
+    const fine = tune(plan, 'quality')
+    for (const other of [fast, fine]) {
+      assert.notDeepEqual(other, plan, hw.gpu)
+      assert.equal(other.textureDetail, plan.textureDetail)
+      assert.equal(other.budget, plan.budget)
+    }
+    assert.ok(parseInt(fast.drawScale) < parseInt(plan.drawScale) && parseInt(plan.drawScale) < parseInt(fine.drawScale))
+    if (hw.vramBytes < 7.5 * 2 ** 30) assert.notEqual(fine.resolution, '1920x1080')
+  }
 })
 
 test('fall back without verified HLX and never write recommendations while busy', async () => {
@@ -303,4 +427,27 @@ test('every hardware tier and LowSpec preset only writes choices valid in crates
       }
     }
   }
+})
+
+test('safe settings keep DLSS on RTX and use FSR on every other card', async () => {
+  for (const [name, vendor, expected] of [['RTX 2060', 0x10de, 'dlss'], ['GTX 1060', 0x10de, 'fsr'], ['RX 5600 XT', 0x1002, 'fsr']]) {
+    const s = ui(card(name, 6, 12, 16, vendor))
+    await s.applyLowSpecPreset('ultrasafe')
+    assert.equal(s.values.upscaler, expected, name)
+    assert.equal(s.activeLowSpecPreset(), 'ultrasafe')
+  }
+})
+
+test('the memory gauge follows the recommendation and warns past it', () => {
+  const fit = (hw, change = {}) => {
+    const plan = recommend(hw)
+    return memoryFit(plan, { resolution: plan.resolution, textureDetail: plan.textureDetail, seriesX: false, frameGeneration: false, ...change })
+  }
+  const rx = card('RX 5600 XT', 6, 12, 16, 0x1002)
+  assert.equal(fit(rx), 'fits')
+  assert.equal(fit(rx, { resolution: '1280x720', textureDetail: '2 levels down' }), 'light')
+  assert.equal(fit(rx, { resolution: '1920x1080' }), 'tight')
+  assert.equal(fit(rx, { resolution: '1920x1080', textureDetail: 'full' }), 'over')
+  assert.equal(fit(rx, { seriesX: true, frameGeneration: true }), 'over')
+  assert.equal(fit(card('RTX 4080', 16, 16, 32, 0x10de), { seriesX: true }), 'fits')
 })

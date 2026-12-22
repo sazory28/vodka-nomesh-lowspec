@@ -1,143 +1,173 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.4.1
-  Base: VODKA NoMesh 0.8.6 + backports selectivos VODKA 0.7.2-0.9.0
-  + VODKA Legacy (Tanda 3A) + Launcher Inteligente v1.4.1 + Fat LTO
-  Edicion optimizada para GPUs de 4-8 GB VRAM y tarjetas sin Mesh Shaders
-  Compatible con AMD Radeon RX (5500/5600/5700/6000/7000/9000),
-  NVIDIA GTX/RTX (1060/1660/2060/3060/4070...) e Intel Arc / APUs UMA
-  Repositorio oficial: https://github.com/sazory28/vodka-nomesh-lowspec
+  VODKA NOMESH LOWSPEC v1.5.0
+  Edicion optimizada para tarjetas de 4-8 GB y sin Mesh Shaders
+  https://github.com/sazory28/vodka-nomesh-lowspec
+  (English instructions below / Instrucciones en ingles mas abajo)
 ========================================================================
 
-IMPORTANTE — QUE INCLUYE Y QUE NO INCLUYE ESTE PAQUETE
-------------------------------------------------------
-- Incluye: vodka-launcher.exe (v1.4.1), vodka.exe (motor LowSpec v1.4.0
-  con Fat LTO), la carpeta shader-replace/ (308 archivos verificados /
-  238 contenedores DXIL), licencias y sumas de verificacion SHA-256.
-- NO incluye el juego (game_scarlett_master.exe), partidas guardadas
-  (data\), cache de shaders (cache\), mods (mods\), controles
-  (bindings.ini), ajustes del launcher (launcher-config.json) ni DLLs
-  de terceros (se descargan verificadas en 1 clic desde "Componentes").
-  Debes tener tu propia copia del juego en tu PC.
+TUS PARTIDAS NO SE BORRAN AL CAMBIAR DE VERSION.
+Lee COMO-CONSERVAR-TUS-PARTIDAS.txt antes de borrar tu carpeta antigua.
+
+Este paquete NO incluye el juego, partidas, cache de shaders ni DLLs de
+terceros. Necesitas tu propia copia del juego.
 
 
-NOVEDADES PRINCIPALES DE v1.4.1
--------------------------------
-1. CARGA RAPIDA DE TEXTURAS EN CARROS Y PEATONES (#3040 + --stream-budget 3000):
-   - Recuperacion rapida de presion de VRAM y proteccion de bandas cercanas:
-     en GPUs de 6 GB la presion ya no queda atascada en nivel 3-4 al
-     acelerar (vuelve sola a nivel 0 y reduce hasta un 77-97 % los fallos
-     no_room de reubicacion), manteniendo nitidos los vehiculos y peatones.
+EMPEZAR A JUGAR
+---------------
+1. Extrae el ZIP COMPLETO en una carpeta (por ejemplo C:\VodkaLowSpec\).
+2. Abre vodka-launcher.exe y elige la carpeta del juego (donde esta
+   game_scarlett_master.exe). Los mejores ajustes se eligen solos.
+3. Pulsa "Preparar todo". Descarga los componentes y prepara los shaders.
+   Solo hace falta la primera vez y puede tardar varios minutos.
+4. Pulsa "Jugar".
 
-2. SOMBRAS EXTENDIDAS (0+1+2) + FIX DE PELO A 30 FPS (#4932) + SOMBRAS LOCALES (#4057):
-   - Nuevo selector "Alcance de sombras" en el launcher:
-     * Extendidas (0+1+2, recomendado en 6 GB): aleja el pop-in cercano de
-       las sombras con un coste medio de solo ~0.4 FPS.
-     * Equilibradas (0+1): maximiza los FPS en ciudad densa.
-     * Completas / Minimas: para GPUs con mas margen o presupuesto extremo.
-   - Eliminado el parpadeo gris en el cabello a 30 FPS (#4932).
-   - Corregida la normalizacion (/9) en sombras locales (#4057), 100 %
-     compatible con AMD RDNA1+ y NVIDIA Pascal+.
-
-3. 16 NUEVOS SHADERS GPU + MOTOR v1.4.1 (0 % RECONSTRUCCION CACHE VSH2):
-   - Tanda 3A: CS_Gather_Classified_17/_1/_16/_0 (2.2x mas rapidos) y
-     familia CS_MatMul* (4.4x-17.3x mas rapidos), sin float16_t para
-     compatibilidad universal AMD + NVIDIA.
-   - Subida asincrona de texturas, barreras de copia acotadas, division
-     adaptativa indirecta, triple buffering nativo (3 buffers sin freno
-     present_max_inflight=0), Smooth Frame Pacing opt-in (#2566),
-     prioridad temprana de LUTs de arranque, recuperacion automatica de
-     partidas (00000000 -> 7952987A y SCID cero) y tecla opcional de
-     caminata lenta (Walk = LAlt / WalkScale = 0.3 en bindings.ini, #3862).
-   - 0 % invalidacion de cache VSH2: al actualizar desde v1.0.0-v1.3.0
-     NO necesitas volver a ejecutar "Preparar shaders".
-
-4. LAUNCHER INTELIGENTE v1.4.1 (12 IDIOMAS):
-   - Autodeteccion D3D12/DXGI real por PC (fabricante, VRAM real y budget
-     DXGI, APUs UMA, Mesh Shaders/RT nativos, nucleos fisicos/logicos y RAM).
-   - "Recomendado para este PC" y "Restablecer recomendados" unificados:
-     restablecer restaura el perfil afinado a tu tarjeta (en GPUs AMD/GTX
-     de 6 GB con HelixSR verificado, restaura HLX FSR 4 Full + Sombras
-     Extendidas 0+1+2 + --stream-budget 3000).
-   - Ventana maximizada sin tapar la barra de tareas (#4972), reparacion
-     automatica de ajustes invalidos (#4893) y aislamiento contra DLLs
-     proxy de mods junto al launcher.
+EL PRIMER ARRANQUE ES MAS LENTO. El juego se queda unos minutos en el
+menu terminando de preparar los graficos. NO se ha colgado: espera a que
+termine antes de cargar tu partida. Las siguientes veces abre mas rapido.
 
 
-COMO ACTUALIZAR DESDE v1.0.0 - v1.3.0 SIN PERDER PARTIDAS NI CACHE
-------------------------------------------------------------------
-Actualizar a v1.4.1 es completamente seguro y NO borra tus partidas,
-ajustes, fotos, mods ni tu cache de shaders:
+QUE OPCION ELIJO
+----------------
+- Recomendado:    para casi todo el mundo. Imagen y fluidez equilibradas.
+- Mas FPS:        mas fluido, con un poco menos de detalle.
+- Mejor imagen:   mas detalle y distancia, menos FPS.
+- Ajustar a mano: resolucion, reescalado, sombras y limite de FPS
+                  (30 de serie).
 
-  PASO 0 — CIERRA TODO Y HAZ UN RESPALDO RAPIDO (RECOMENDADO)
-    1. Cierra por completo GTA 6 y vodka-launcher.exe.
-    2. Por precaucion, copia tu carpeta "data\" en otro lugar. Ahi se
-       guardan tus partidas (data\7952987A\saves\), fotos
-       (data\screenshots\) y ajustes (data\7952987A\settings.ini).
-
-  OPCION A — ACTUALIZAR ENCIMA DE TU CARPETA ACTUAL (RECOMENDADA)
-    El ZIP de v1.4.1 NUNCA contiene ni sobrescribe:
-      - data\               (tus partidas, settings.ini y fotos PNG)
-      - cache\              (tu cache de shaders y pipelines compilados)
-      - mods\               (tus mods instalados)
-      - launcher-config.json y bindings.ini (tu configuracion y controles)
-      - D3D12\, xess\, fsr\, fsr-hlx\, dittosr\, SDL3.dll (tus runtimes)
-
-    Pasos:
-    1. Abre tu carpeta actual de Vodka-NoMesh-LowSpec.
-    2. Borra UNICAMENTE la carpeta "shader-replace\" antigua (para dejar
-       limpios los 308 archivos nuevos de v1.4.1). NO borres nada mas.
-    3. Extrae el contenido completo de vodka-nomesh-lowspec-v1.4.1-win64.zip
-       dentro de esa misma carpeta y acepta "Reemplazar archivos".
-    4. Abre vodka-launcher.exe. Si quieres aplicar las nuevas mejoras
-       recomendadas para tu GPU (sombras extendidas, --stream-budget 3000,
-       HLX FSR 4 Full), pulsa "Aplicar" en "Recomendado para este PC" y
-       luego "Jugar".
-       - NO necesitas volver a ejecutar "Preparar shaders": v1.4.1 mantiene
-         0 % de invalidacion de cache VSH2.
-
-  OPCION B — INSTALACION LIMPIA EN CARPETA NUEVA CONSERVANDO TODO
-    1. Extrae vodka-nomesh-lowspec-v1.4.1-win64.zip en una carpeta nueva
-       (por ejemplo C:\VodkaLowSpec-1.4\).
-    2. Copia desde tu carpeta anterior:
-       - Carpetas: data\, cache\, mods\ (y D3D12\, xess\, fsr\, fsr-hlx\,
-         SDL3.dll si no quieres volver a descargarlos en "Componentes").
-       - Archivos: launcher-config.json y bindings.ini.
-    3. Abre vodka-launcher.exe, verifica que la ruta del juego este lista
-       y pulsa "Jugar".
+SI EL JUEGO SE CIERRA O NO ARRANCA: pulsa "Usar ajustes seguros".
 
 
-HELIXSR 3.4.1 (HLX FSR 4.1.2 FULL Y LITE) EN 1 CLIC (OPCIONAL RECOMENDADO)
---------------------------------------------------------------------------
-  HelixSR (https://github.com/lonewolf0622/HelixSR) ejecuta FSR 4.1.2 en
-  computo FP16 nativo en GPUs sin soporte oficial de FSR 4 (AMD RDNA 1 /
-  RX 5500-5700 XT, RDNA 2 / RX 6000 y NVIDIA GTX 10/16).
+ACTUALIZAR DESDE UNA VERSION ANTERIOR
+-------------------------------------
+1. Cierra el juego y el launcher. Copia tu carpeta "data" a otro sitio.
+2. Borra SOLO la carpeta "shader-replace" antigua.
+3. Extrae el ZIP en tu carpeta de siempre y acepta reemplazar.
+4. Abre vodka-launcher.exe. Tus ajustes se conservan; para usar los
+   nuevos pulsa "Recomendado".
 
-  - HLX FSR 4 Full (4.1.2 · Mejor calidad) [RECOMENDADA]:
-      Mejor definicion de bordes, follaje y estabilidad visual.
-  - HLX FSR 4 Lite (Mas FPS):
-      Prioriza maxima velocidad en ciudad muy congestionada.
-  - Estandar (AMD FSR 3.1):
-      Reescalador oficial AMD FidelityFX 2.4.0.
+El ZIP no trae ni toca data, cache, mods, launcher-config.json,
+bindings.ini ni los componentes descargados. Tu cache de shaders sigue
+sirviendo.
 
-  Como activarlo en 1 clic:
-  1. En "Jugar" o "Ajustes -> Reescalado y generacion de fotogramas":
-     elige Reescalado = FSR, Modo = Calidad (nitidez 0.5) y Variante FSR =
-     HLX FSR 4 Full (o Lite).
-  2. Pulsa "Instalar HelixSR" (verifica SHA-256 y asegura FidelityFX 2.4.0).
-  3. Pulsa "Jugar".
+Si prefieres una carpeta nueva, extrae ahi el ZIP y pulsa "Traer mis
+partidas" en el launcher. Copia tambien tu carpeta "cache" si no quieres
+preparar los shaders otra vez.
 
 
-VERIFICACION DE INTEGRIDAD (SHA-256)
-------------------------------------
-Ejecuta en PowerShell dentro de la carpeta del paquete:
-  Get-FileHash vodka-nomesh-lowspec-v1.4.1-win64.zip, vodka-launcher.exe, vodka.exe -Algorithm SHA256
+NOVEDADES DE v1.5.0
+-------------------
+- Mas FPS en zonas densas sin bajar la calidad: hasta un 20 %
+  aproximadamente, medido en una RX 5600 XT.
+- Corregidas las ramas que parpadeaban a media distancia.
+- 7 shaders optimizados nuevos.
+- Launcher mas sencillo: ajustes automaticos, todo listo en un paso y
+  busqueda de tus partidas anteriores.
 
-Compara los resultados con SHA256SUMS.txt incluido en la pagina del release.
-Si Windows Defender SmartScreen muestra "Windows protegio su PC", es normal
-en ejecutables de codigo abierto sin firma comercial: pulsa "Mas informacion
--> Ejecutar de todas formas" solo tras verificar que los SHA-256 coinciden.
+Mejora de geometria segun tu tarjeta:
+- RX 5600 XT: probada, se activa sola.
+- RX 5600, 5700, 5700 XT, GTX 1060 6 GB, 1070, 1070 Ti, 1080, 1080 Ti:
+  se activa sola, TODAVIA SIN PROBAR. Si falla, vuelve al modo seguro.
+- Tarjetas de 3-4 GB: valores seguros, como en v1.4.1.
+- RTX, GTX 16, RX 6000 o posteriores: no la necesitan.
+
+
+COMPROBAR LA DESCARGA
+---------------------
+En PowerShell, en la carpeta donde descargaste el ZIP:
+  Get-FileHash vodka-nomesh-lowspec-v1.5.0-win64.zip -Algorithm SHA256
+Compara el resultado con SHA256SUMS.txt de la pagina del lanzamiento.
+
+Si Windows SmartScreen muestra un aviso, es normal en programas de codigo
+abierto sin firma comercial. Comprueba antes el SHA-256 y pulsa "Mas
+informacion -> Ejecutar de todas formas".
+
 
 LICENCIA
 --------
-Distribuido bajo GNU General Public License v3.0 (ver LICENSE y
-THIRD-PARTY-NOTICES.md).
+GNU General Public License v3.0 (ver LICENSE y THIRD-PARTY-NOTICES.md).
+
+
+========================================================================
+  ENGLISH - VODKA NOMESH LOWSPEC v1.5.0
+========================================================================
+
+YOUR SAVES ARE NOT DELETED WHEN YOU CHANGE VERSIONS.
+Read COMO-CONSERVAR-TUS-PARTIDAS.txt (English included) before deleting
+your old folder.
+
+This package does NOT include the game, saves, shader cache or third-party
+DLLs. You need your own copy of the game.
+
+
+START PLAYING
+-------------
+1. Extract the WHOLE ZIP to a folder (for example C:\VodkaLowSpec\).
+2. Open vodka-launcher.exe and pick the game folder (the one with
+   game_scarlett_master.exe). The best settings are chosen for you.
+3. Press "Prepare everything". It downloads the components and prepares
+   the shaders. Only needed the first time; it can take several minutes.
+4. Press "Play".
+
+THE FIRST START IS SLOWER. The game stays in the menu for a few minutes
+while it finishes preparing graphics. It has NOT frozen: wait for it to
+finish before loading your save. Later starts are faster.
+
+
+WHICH OPTION SHOULD I PICK
+--------------------------
+- Recommended:    for almost everyone. Balanced image and smoothness.
+- More FPS:       smoother, with a little less detail.
+- Better image:   more detail and distance, fewer FPS.
+- Adjust by hand: resolution, upscaling, shadows and FPS cap
+                  (30 by default).
+
+IF THE GAME CRASHES OR DOES NOT START: press "Use safe settings".
+
+
+UPDATING FROM AN EARLIER VERSION
+--------------------------------
+1. Close the game and the launcher. Copy your "data" folder elsewhere.
+2. Delete ONLY the old "shader-replace" folder.
+3. Extract the ZIP over your usual folder and accept replacing files.
+4. Open vodka-launcher.exe. Your settings are kept; to use the new ones
+   press "Recommended".
+
+The ZIP never contains or touches data, cache, mods, launcher-config.json,
+bindings.ini or downloaded components. Your shader cache still works.
+
+If you prefer a new folder, extract the ZIP there and press "Bring my
+saves" in the launcher. Copy your "cache" folder too if you do not want to
+prepare the shaders again.
+
+
+WHAT IS NEW IN v1.5.0
+---------------------
+- More FPS in dense areas at the same quality: up to about 20 %, measured
+  on an RX 5600 XT.
+- Fixed branches flickering at medium distance.
+- 7 new optimized shaders.
+- Simpler launcher: automatic settings, one-step setup and a search for
+  your earlier saves.
+
+Geometry improvement by card:
+- RX 5600 XT: tested, turns on automatically.
+- RX 5600, 5700, 5700 XT, GTX 1060 6 GB, 1070, 1070 Ti, 1080, 1080 Ti:
+  turns on automatically, NOT TESTED YET. Returns to safe mode if it fails.
+- 3-4 GB cards: safe values, as in v1.4.1.
+- RTX, GTX 16, RX 6000 or newer: not needed.
+
+
+CHECK THE DOWNLOAD
+------------------
+In PowerShell, in the folder where you downloaded the ZIP:
+  Get-FileHash vodka-nomesh-lowspec-v1.5.0-win64.zip -Algorithm SHA256
+Compare the result with SHA256SUMS.txt on the release page.
+
+A Windows SmartScreen warning is normal for open-source programs without a
+commercial signature. Check the SHA-256 first, then press "More info ->
+Run anyway".
+
+
+LICENSE
+-------
+GNU General Public License v3.0 (see LICENSE and THIRD-PARTY-NOTICES.md).

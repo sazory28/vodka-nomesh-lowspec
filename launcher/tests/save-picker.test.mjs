@@ -27,8 +27,9 @@ function fixture() {
     settingsRequest: 0, pathFields: [], icons: {},
     bindingsRevision: 0, bindingsState: { keys: {} }, bindingsSource: { path: 'A/bindings.ini' },
     bindingsLoading: false, capturingBind: null, bindingsReloads: 0,
-    settingValue: () => '', t: key => 'translated ' + key, tx: key => key, esc: String, backendText: String,
+    settingValue: () => '', recommendedPreset: () => null, t: key => 'translated ' + key, tx: key => key, esc: String, backendText: String,
     el() {}, renderNotice() {}, updateSetupBadge() {}, flushPendingWrites() {}, saveConfig() {},
+    refreshSavesOffer() {},
     refreshSettings() {}, refreshReady() {}, renderPane() { state.html = state.renderSaves() },
     refreshBindings() { state.bindingsReloads++ },
     open: async () => state.pick,
@@ -154,4 +155,83 @@ test('import success and late errors belong only to the original source and dest
   assert.match(s.renderSaves(), /late failure for A/)
   s.saveSources = [{ ...automatic, dataDir: 'different source' }]
   assert.doesNotMatch(s.renderSaves(), /late failure for A/)
+})
+
+test('Play offers earlier saves only while the folder in use has none', async () => {
+  const offer = main.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['refreshSavesOffer', 'renderSavesOffer'].includes(node.name?.text))
+  assert.equal(offer.length, 2)
+  const host = {}
+  const state = {
+    config: { paths: { dataDir: 'new/data' } }, pathStates: { dataDir: { state: 'ok' } }, currentSaves: null,
+    saveSources: [{ dataDir: 'old/data', slots: 3, newest: 1 }], setupBusy: null, isBusyProcess: () => false, icons: {},
+    t: key => key, tx: key => key, esc: String, getLanguage: () => 'en', el: () => host,
+    replaceContent(target, html) { target.html = html }, count: 0,
+    invoke: async (command, args) => {
+      assert.equal(command, 'count_saves')
+      assert.equal(args.dataDir, 'new/data')
+      if (state.count === null) throw new Error('unreadable')
+      return state.count
+    },
+  }
+  new Script(ts.transpileModule(offer.map(node => node.getText(main)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText).runInNewContext(state)
+  assert.equal(state.renderSavesOffer(), '')
+  await state.refreshSavesOffer()
+  assert.match(host.html, /data-action="saves-import"\s+data-source="old\/data" data-destination="new\/data"/)
+  for (const count of [2, null]) {
+    state.count = count
+    await state.refreshSavesOffer()
+    assert.equal(host.html, '')
+  }
+  state.count = 0
+  state.saveSources = []
+  await state.refreshSavesOffer()
+  assert.match(host.html, /data-action="show-saves"/)
+  assert.doesNotMatch(host.html, /saves-import/)
+  state.saveSources = null
+  await state.refreshSavesOffer()
+  assert.equal(host.html, '')
+})
+
+test('one button installs what is needed and then prepares the shaders, once', async () => {
+  const names = ['neededRuntimes', 'renderGetReady', 'updateGetReady', 'getReady']
+  const code = main.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  assert.equal(code.length, names.length)
+  const calls = []
+  const host = {}
+  const pkg = (id, status) => ({ id, title: id, status })
+  const state = {
+    ready: true, runtimesChecked: true, hardwarePending: false, shadersReady: false, process: undefined, hardware: {},
+    packages: [pkg('agility', 'Missing'), pkg('fsr', 'Verified'), pkg('helixsr', 'Missing')],
+    gettingReady: false, runtimeBusy: false, updateInstalling: false, isBusyProcess: () => false, getReadyHtml: new WeakMap(),
+    selectedRuntimes: () => ({ pending: state.packages.filter(p => p.id === 'agility' && p.status !== 'Verified') }),
+    recommend: () => ({ prefersHlxFsr4: true }), activeLowSpecPreset: () => state.active,
+    icons: {}, t: (key, ...args) => key + args.join(), tx: key => key, esc: String, el: () => host,
+    replaceContent(target, html) { target.html = html },
+    async installRuntimeIds(ids) {
+      calls.push(['install', ...ids])
+      if (!state.offline) for (const p of state.packages) if (ids.includes(p.id)) p.status = 'Verified'
+    },
+    async launchProcess(kind) { calls.push([kind]) },
+  }
+  new Script(ts.transpileModule(code.map(node => node.getText(main)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText).runInNewContext(state)
+  const ids = () => state.neededRuntimes().map(p => p.id).join()
+  assert.equal(ids(), 'agility')
+  state.active = 'pc'
+  assert.equal(ids(), 'agility,helixsr')
+
+  state.offline = true
+  await state.getReady()
+  assert.deepEqual(calls.splice(0), [['install', 'agility', 'helixsr']])
+  assert.match(host.html, /data-action="get-ready"/)
+  state.offline = false
+  await state.getReady()
+  assert.deepEqual(calls.splice(0), [['install', 'agility', 'helixsr'], ['shaders']])
+  state.shadersReady = true
+  state.updateGetReady()
+  assert.equal(host.html, '')
 })

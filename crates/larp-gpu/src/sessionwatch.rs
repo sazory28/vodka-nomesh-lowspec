@@ -579,6 +579,7 @@ fn memory_maintenance() {
 /// the card of a frame and draws a frame.
 pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     memory_maintenance();
+    crate::pieces::watch();
     if !enabled() {
         return;
     }

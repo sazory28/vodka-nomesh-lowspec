@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use crate::hardware::GroupedMesh;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -434,6 +435,10 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "VODKA_RX_COMPACT",
     "VODKA_RX_ALIAS_TILED",
     "VODKA_RX_MESH_SLOTS",
+    "LARP_MESH_EMU_MB",
+    "VODKA_RX_MESH_JOIN",
+    "VODKA_RX_MESH_STORES",
+    "VODKA_RX_GEOMETRY_COMPACT",
     "VODKA_RX_STREAM_LARGE_PCT",
     "VODKA_RX_NO_RT_MINIMAL_BVH",
     "VODKA_RX_COPY_CAP_PCT",
@@ -453,6 +458,47 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
 fn default_dstorage_workers() -> &'static str {
     let threads = std::thread::available_parallelism().map_or(8, usize::from);
     if threads >= 16 { "3" } else { "2" }
+}
+
+/// Whether emulated mesh draws go out in groups of up to 64 that share one buffer.
+/// `auto` follows the card, and stops on one it was not tested on once the GPU failed.
+fn grouped_mesh(profile: &str, card: GroupedMesh, failed: bool) -> bool {
+    match profile {
+        "grouped" => true,
+        "auto" => card == GroupedMesh::Tested || (card == GroupedMesh::Untested && !failed),
+        _ => false,
+    }
+}
+
+fn mesh_card() -> &'static (GroupedMesh, String) {
+    static CARD: std::sync::OnceLock<(GroupedMesh, String)> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| {
+        let hw = crate::hardware::detect();
+        (hw.grouped_mesh(), hw.gpu.unwrap_or_default())
+    })
+}
+
+/// Names the card whose GPU failed with grouped geometry on `auto`. Another card starts anew.
+const MESH_FAILED_FILE: &str = "geometry-safe.txt";
+const MESH_FAILED_NOTE: &str = "Geometry batching returns to Safe on this card.";
+
+fn mesh_failed(root: &Path, gpu: &str) -> bool {
+    std::fs::read_to_string(root.join(MESH_FAILED_FILE)).is_ok_and(|text| text.trim() == gpu)
+}
+
+fn is_gpu_failure(code: Option<i32>, tail: &str) -> bool {
+    let lower = tail.to_ascii_lowercase();
+    matches!(code.map(|c| c as u32), Some(0x887A_0005..=0x887A_0007))
+        || lower.contains("host gpu failure")
+        || lower.contains("device removed")
+}
+
+/// After a GPU failure on an untested card: remembers it, so the next run is a safe one.
+fn retire_grouped_mesh(root: &Path, profile: &str, card: GroupedMesh, gpu: &str) -> bool {
+    profile == "auto"
+        && card == GroupedMesh::Untested
+        && !mesh_failed(root, gpu)
+        && std::fs::write(root.join(MESH_FAILED_FILE), gpu).is_ok()
 }
 
 fn is_amd_host() -> bool {
@@ -802,6 +848,15 @@ fn prepare_command_for_adapter(
             if launch.lowspec_frame_pacing { "1" } else { "0" },
         )
         .env("LARP_DSTORAGE_WORKERS", default_dstorage_workers());
+    let (card, gpu) = mesh_card();
+    if grouped_mesh(&launch.lowspec_mesh_profile, *card, mesh_failed(root, gpu)) {
+        child
+            .env("VODKA_RX_MESH_SLOTS", "64")
+            .env("LARP_MESH_EMU_MB", "4")
+            .env("VODKA_RX_MESH_JOIN", "1")
+            .env("VODKA_RX_MESH_STORES", "1")
+            .env("VODKA_RX_GEOMETRY_COMPACT", "1");
+    }
     if launch.lowspec_direct_vram {
         child
             .env("LARP_HEAP_DIRECT", "1")
@@ -1496,8 +1551,23 @@ impl Runner {
                         if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
-                            let (message, startup_error) =
+                            let (mut message, startup_error) =
                                 diagnose_exit(kind, &report, &root, &config.paths.data_dir);
+                            let (card, gpu) = mesh_card();
+                            if kind == Kind::Play
+                                && is_gpu_failure(
+                                    report.exit.code(),
+                                    &crash_tail(&report, &root, &config.paths.data_dir),
+                                )
+                                && retire_grouped_mesh(
+                                    &root,
+                                    &config.launch.lowspec_mesh_profile,
+                                    *card,
+                                    gpu,
+                                )
+                            {
+                                message = format!("{message} {MESH_FAILED_NOTE}");
+                            }
                             output.status.startup_error = startup_error;
                             if let Some(hint) =
                                 report.diagnostics.archive_hint(kind, report.exit.code())
@@ -3840,10 +3910,60 @@ mod tests {
     }
 
     #[test]
+    fn grouped_mesh_follows_the_card_and_the_chosen_profile() {
+        use GroupedMesh::{No, Tested, Untested};
+        assert!(grouped_mesh("auto", Tested, false) && grouped_mesh("auto", Tested, true));
+        assert!(grouped_mesh("auto", Untested, false) && !grouped_mesh("auto", Untested, true));
+        assert!(!grouped_mesh("auto", No, false));
+        assert!(grouped_mesh("grouped", No, true));
+        assert!(!grouped_mesh("safe", Tested, false));
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut cfg = shader_config(root);
+        let grouped = [
+            ("VODKA_RX_MESH_SLOTS", "64"), ("LARP_MESH_EMU_MB", "4"), ("VODKA_RX_MESH_JOIN", "1"),
+            ("VODKA_RX_MESH_STORES", "1"), ("VODKA_RX_GEOMETRY_COMPACT", "1"),
+        ];
+        cfg.launch.lowspec_mesh_profile = "grouped".into();
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        for (name, value) in grouped {
+            assert_eq!(child_env(&child, name), Some(std::ffi::OsStr::new(value)), "{name}");
+        }
+        cfg.launch.lowspec_mesh_profile = "safe".into();
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "VODKA_RX_MESH_SLOTS"), Some(std::ffi::OsStr::new("16")));
+        for (name, _) in &grouped[1..] {
+            assert_eq!(child_env(&child, name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_gpu_failure_retires_grouped_mesh_only_on_untested_cards() {
+        use GroupedMesh::{Tested, Untested};
+        assert!(is_gpu_failure(Some(0x887A_0006_u32 as i32), ""));
+        assert!(is_gpu_failure(Some(1), "larp: host GPU failure: present; device removed: x"));
+        assert!(!is_gpu_failure(Some(0xC000_0005_u32 as i32), "unhandled exception"));
+        assert!(!is_gpu_failure(None, ""));
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(!retire_grouped_mesh(root, "auto", Tested, "card"));
+        assert!(!retire_grouped_mesh(root, "grouped", Untested, "card"));
+        assert!(!mesh_failed(root, "card"));
+        assert!(retire_grouped_mesh(root, "auto", Untested, "card"));
+        assert!(mesh_failed(root, "card"));
+        assert!(!mesh_failed(root, "another card"));
+        assert!(!retire_grouped_mesh(root, "auto", Untested, "card"));
+    }
+
+    #[test]
     fn lowspec_defaults_emit_engine_env_and_honor_async_compute() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut cfg = shader_config(root);
+        // What `auto` picks depends on the PC the test runs on.
+        cfg.launch.lowspec_mesh_profile = "safe".into();
         let child = prepare_command(&cfg, root, Kind::Play).unwrap();
         assert_eq!(child_env(&child, "LARP_ASYNC_COMPUTE"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_SUBRENDER_WORKERS"), None);

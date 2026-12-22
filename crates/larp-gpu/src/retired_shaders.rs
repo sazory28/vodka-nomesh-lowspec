@@ -8,15 +8,12 @@ const RETIRED: &[&str] = &[
     "89a622617919c92a.mesh",
     "a6a6702e5c2a8ba9.mesh",
     "b7a81f5b96f4ca93.mesh",
-    // Issue #109 / #123 / #31 / #63 / #80: orphaned foliage pixel replacements (paired with the
-    // retired mesh shaders above) plus hand-written graphics-stage replacements whose constant-row
-    // user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects, red foliage
-    // flicker, and tree model swapping on NVIDIA).
-    "64ea0f3428db6a24.pixel",
-    "6539386abadf88c7.pixel",
-    "43e24028d4a1faef.pixel",
-    "43fc2af1f70920f1.pixel",
-    "456f02b52910aabc.pixel",
+    // Issue #109 / #123 / #31 / #63 / #80: graphics-stage replacements with NVIDIA #2811
+    // constant-row user-data reads or SV_Barycentrics (2d0cace65bc05bb2). The 5 verified
+    // pixel replacements (64ea0f34, 6539386a, 43e24028, 43fc2af1, 456f02b5) plus original
+    // LowSpec deferred pixel shaders (89069e13, 271a87c5) are gated at runtime in
+    // `shader_replace.rs` (`graphics_user_zero_supported`): active on all AMD GPUs and all
+    // NVIDIA NoMesh GPUs, and automatically bypassed on NVIDIA native mesh-shader pipelines.
     "2d0cace65bc05bb2.pixel",
     "e732a8b4bea4c0dd.vertex",
     "1d7b30217b395cd8.vertex",

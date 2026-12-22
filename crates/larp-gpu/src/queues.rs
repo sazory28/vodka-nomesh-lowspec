@@ -289,6 +289,7 @@ fn count(queue: usize, at: usize) {
 pub(crate) fn submitted(queue: usize) {
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
+    LAB[queue][0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if queue == COMPUTE {
         LAST_COMPUTE_FRAME.store(crate::frame::current(), std::sync::atomic::Ordering::Relaxed);
     }
@@ -298,6 +299,7 @@ pub(crate) fn submitted(queue: usize) {
 /// queue had work the card may still run that this one was not told to
 /// wait for (diagnostics).
 pub(crate) fn sent(queue: usize, beside: bool) {
+    LAB[queue][1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(feature = "diagnostics")]
     {
         count(queue, 1);
@@ -314,8 +316,21 @@ pub(crate) fn sent(queue: usize, beside: bool) {
 pub(crate) fn waited(queue: usize, why: usize) {
     #[cfg(feature = "diagnostics")]
     count(queue, 3 + why);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = (queue, why);
+    LAB[queue][2 + why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Per host queue since the last [`lab_line`]: submissions prepared, sent, and waits put on it
+/// for the other queue by `WHY_` place. Kept in every build: a few relaxed adds a frame.
+static LAB: [[std::sync::atomic::AtomicU64; 8]; 2] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 8] }; 2];
+
+/// Totals since the last call, with the frame they reach, for the lab's measurements.
+pub(crate) fn lab_line() {
+    let take = |q: usize| LAB[q].each_ref().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed));
+    let (g, k) = (take(GRAPHICS), take(COMPUTE));
+    tracing::info!(
+        frame = crate::frame::current(), graphics = ?g, compute = ?k,
+        "queues lab: prepared, sent, waits by title, shared, send, untold, setup, fetch"
+    );
 }
 
 /// The textures `crate::host`'s `untold` and `bracketed` found for a

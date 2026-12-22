@@ -23,7 +23,7 @@ const script = new Script(ts.transpileModule(parts.map(node => node.getText(src)
 
 function launcher(hardware, saved) {
   const state = {
-    values: { ...saved }, pendingSettingWrites: {}, settingsRequest: 0, settingFlushTimer: undefined,
+    values: { ...saved }, pendingSettingWrites: {}, settingsRequest: 0, applyRecommendedOnce() {}, settingFlushTimer: undefined,
     definitions: new Map([
       ['frame_generation', { label: 'Frame generation' }], ['frame_generator', { key: 'frame_generator', label: 'Frame generator' }],
       ['hdr', { label: 'HDR' }], ['display_mode', { label: 'Display mode' }], ['texture_detail', { label: 'Texture detail' }],
@@ -60,7 +60,7 @@ function detecting(tab, saved) {
     },
     icons: {}, friendlyDescriptions: {}, esc: String, tx: String, isTitleModified: () => true,
     displayChoice: app.settingValue, renderResolutionSelectHtml: () => '', renderUpscalerModeSelectHtml: () => '',
-    renderXessBannerOnPlay: () => '', renderMfgBannerOnPlay: () => '',
+    renderXessBannerOnPlay: () => '', renderHelixBannerOnPlay: () => '', renderLowSpecPresetBar: () => '', quickManualOpen: false, isBusyProcess: () => false, applyRecommendedOnce() {}, renderLaunchSelectHtml: () => '', renderMfgBannerOnPlay: () => '',
   })
   if (tab === 'Play') app.updateQuickGraphics()
   else app.drawSettingsTabContent()

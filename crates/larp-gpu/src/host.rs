@@ -5380,7 +5380,11 @@ struct Deferred {
     mesh_emu_compact_read: u64,
     mesh_emu_batch: Vec<crate::mesh_emu::PendingMeshDraw>,
     mesh_emu_batch_mask: u64,
+    /// Bytes of the shared output buffer the open batch uses.
+    mesh_emu_batch_bytes: u64,
     mesh_emu_om_tail: Vec<crate::mesh_emu::OmChange>,
+    /// Batch computed but not drawn yet (`LARP_MESH_EMU_OVERLAP=1`).
+    mesh_emu_in_flight: crate::mesh_emu::MeshInFlight,
     mesh_emu_args_clean: crate::mesh_emu::CleanArgsBarriers,
 }
 
@@ -5476,7 +5480,9 @@ impl Deferred {
             mesh_emu_compact_read,
             mesh_emu_batch,
             mesh_emu_batch_mask,
+            mesh_emu_batch_bytes,
             mesh_emu_om_tail,
+            mesh_emu_in_flight,
             mesh_emu_args_clean,
         } = self;
         ALIVE[6].fetch_sub((uploads.len() + peer_uploads.len()) as u64, Ordering::Relaxed);
@@ -5512,7 +5518,10 @@ impl Deferred {
         *mesh_emu_compact_read = 0;
         mesh_emu_batch.clear();
         *mesh_emu_batch_mask = 0;
+        *mesh_emu_batch_bytes = 0;
         mesh_emu_om_tail.clear();
+        mesh_emu_in_flight.items.clear();
+        mesh_emu_in_flight.tail.clear();
         mesh_emu_args_clean.clear();
     }
 }
@@ -7562,65 +7571,203 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
     true
 }
 
-/// A queue stands at `wait`, which memory does not meet now ([`late`]):
-/// whether it is met once the flights in the air have run. A flight's
-/// bottom-of-pipe write of a value that meets it says yes without a wait
-/// for the card: the part behind the wait goes to the card behind the
-/// write's mark (the fence signal behind the list that holds the write,
-/// [`Sent`]'s `writes`), which is the order the wait asks for; on the
-/// flight's own host queue that is the queue's order, on the other a wait
-/// for that value of the flight's queue's fence. If the flights may write
-/// the value in a way not known here (shaders, a timestamp, another
-/// width), they are settled and memory is asked again. If it is met: per
-/// host queue (`crate::queues`) the fence value it waits behind (0: none).
-pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
-    let (address, bytes) = wait.place();
-    {
-        let line = line();
-        if line.line.is_empty() && line.in_hand.is_empty() {
-            return None;
-        }
-        let mut unsure = touches(&line.written, address, address + bytes);
-        // (With the relay: first the writes of flights being landed, which
-        // the card has run.)
-        // A write of a flight in the air counts from its own mark: the value
-        // of the flight's host queue fence signalled behind the list that
-        // holds it, which is the flight's own fence unless that list ends
-        // at the write.
-        let mut flight = None;
-        let writes = line.in_hand.iter().map(|(at, what, n)| (None, at, what, n)).chain(line.line.iter().filter_map(|item| match item {
-            Late::Run(f) => {
-                flight = Some((f.queue, f.fence));
-                None
-            }
-            Late::Write(at, what, n, mark) => Some((flight.map(|(q, f)| (q, f, *mark)), at, what, n)),
-            Late::Signal(..) => None,
-        }));
-        for (by, at, what, n) in writes {
-            if *at >= address + bytes || address >= *at + *n {
-                continue;
-            }
-            match what {
-                crate::queue::Written::Value(v) if *at == address && *n >= bytes => {
-                    if wait.holds_for(*v) {
-                        LATE_STATS[13].fetch_add(1, Ordering::Relaxed);
-                        let mut after = [0; 2];
-                        if let Some((queue, fence, mark)) = by {
-                            after[queue] = if mark == 0 { fence } else { mark.min(fence) };
-                            crate::queues::met_at(mark != 0 && mark < fence);
-                        }
-                        return Some(after);
-                    }
+/// Pure step check for [`coalesce_blocked`]: returns `true` when `next_steps`
+/// contains an opaque [`Step::Run`] or when any CPU read in `next_steps` /
+/// `next_at_close` overlaps `earlier_writes` (sorted, merged half-open ranges).
+fn coalesce_steps_blocked(
+    earlier_writes: &[(usize, usize)],
+    next_steps: &[Step],
+    next_at_close: impl IntoIterator<Item = (usize, usize)>,
+) -> bool {
+    let has_writes = !earlier_writes.is_empty();
+    for step in next_steps {
+        match step {
+            Step::Run(_) => return true,
+            Step::Copy(dst, src, len, _) if has_writes && *len > 0 => {
+                if touches(earlier_writes, *src, src.saturating_add(*len))
+                    || touches(earlier_writes, *dst, dst.saturating_add(*len))
+                {
+                    return true;
                 }
-                _ => unsure = true,
             }
-        }
-        if !unsure {
-            return None;
+            Step::Fill(_, src, len, _) if has_writes && *len > 0 => {
+                if touches(earlier_writes, *src, src.saturating_add(*len)) {
+                    return true;
+                }
+            }
+            Step::HostRead(src, len, _) if has_writes && *len > 0 => {
+                if touches(earlier_writes, *src, src.saturating_add(*len)) {
+                    return true;
+                }
+            }
+            Step::Exact(_, addr, len, _) | Step::Refresh(_, addr, len, _) if has_writes && *len > 0 => {
+                if touches(earlier_writes, *addr, addr.saturating_add(*len)) {
+                    return true;
+                }
+            }
+            _ => {}
         }
     }
-    settle_now(WHY_VALUE);
-    wait.met().then_some([0; 2])
+    if has_writes {
+        for (from, to) in next_at_close {
+            if from < to && touches(earlier_writes, from, to) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether coalescing `next` behind `earlier` into a single `execute_late`
+/// submission must be refused to preserve CPU-preparation vs GPU-write
+/// ordering: if `earlier` writes bytes that `next` reads during CPU
+/// preparation (or if `next` has an opaque [`Step::Run`]), merging them would
+/// let `next` prepare before `earlier` executes (`late_blocked` only sees
+/// flights already in `LINE`).
+pub(crate) fn coalesce_blocked(earlier: &[&HostList], next: &[&HostList]) -> bool {
+    let mut written: Vec<(usize, usize)> = Vec::new();
+    for list in earlier {
+        {
+            let deferred = list.deferred();
+            let mut ranges: Vec<(usize, usize)> = Vec::new();
+            for step in &deferred.copies {
+                if let Step::GpuWrite(_, addr, len) = step
+                    && *len > 0
+                {
+                    ranges.push((*addr, addr.saturating_add(*len)));
+                }
+            }
+            for &(at, _, bytes) in &deferred.writes {
+                if bytes > 0 {
+                    ranges.push((at, at.saturating_add(bytes)));
+                }
+            }
+            for &(_, at, [row, rows, pitch]) in &deferred.backs {
+                if row > 0 && rows > 0 {
+                    let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+                    ranges.push((at, at.saturating_add(span)));
+                }
+            }
+            for rb in &deferred.readbacks {
+                ranges.extend(rb.ranges.iter().copied().filter(|&(a, b)| a < b));
+            }
+            if !ranges.is_empty() {
+                join_ranges(&mut written, ranges);
+            }
+        }
+        if list.has_dirty(DIRTY_CARD_DECLARED) {
+            let extra: Vec<(usize, usize)> = list
+                .card_declared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, _, len)| *len > 0)
+                .map(|(_, addr, len)| (*addr, addr.saturating_add(*len)))
+                .collect();
+            if !extra.is_empty() {
+                join_ranges(&mut written, extra);
+            }
+        }
+        if list.has_dirty(DIRTY_CARD_CLOSED) {
+            let extra: Vec<(usize, usize)> = list
+                .card_closed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, _, len, _)| *len > 0)
+                .map(|(_, addr, len, _)| (*addr, addr.saturating_add(*len)))
+                .collect();
+            if !extra.is_empty() {
+                join_ranges(&mut written, extra);
+            }
+        }
+    }
+    for list in next {
+        let deferred = list.deferred();
+        if coalesce_steps_blocked(&written, &deferred.copies, deferred.at_close.pending_reads()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Outcome of scanning `LINE` for a pending [`crate::list::ValueWait`].
+enum LateWaitScan {
+    Met([u64; 2], Option<bool>),
+    Unsure,
+    Unmet,
+}
+
+/// Scans `LINE` (in-hand and in-flight writes) for a value wait without
+/// settling the host or updating stats.
+fn scan_line_for_wait(wait: &crate::list::ValueWait) -> LateWaitScan {
+    let (address, bytes) = wait.place();
+    let line = line();
+    if line.line.is_empty() && line.in_hand.is_empty() {
+        return LateWaitScan::Unmet;
+    }
+    let mut unsure = touches(&line.written, address, address + bytes);
+    let mut flight = None;
+    let writes = line.in_hand.iter().map(|(at, what, n)| (None, at, what, n)).chain(line.line.iter().filter_map(|item| match item {
+        Late::Run(f) => {
+            flight = Some((f.queue, f.fence));
+            None
+        }
+        Late::Write(at, what, n, mark) => Some((flight.map(|(q, f)| (q, f, *mark)), at, what, n)),
+        Late::Signal(..) => None,
+    }));
+    for (by, at, what, n) in writes {
+        if *at >= address + bytes || address >= *at + *n {
+            continue;
+        }
+        match what {
+            crate::queue::Written::Value(v) if *at == address && *n >= bytes => {
+                if wait.holds_for(*v) {
+                    let mut after = [0; 2];
+                    let marked = by.map(|(queue, fence, mark)| {
+                        after[queue] = if mark == 0 { fence } else { mark.min(fence) };
+                        mark != 0 && mark < fence
+                    });
+                    return LateWaitScan::Met(after, marked);
+                }
+            }
+            _ => unsure = true,
+        }
+    }
+    if unsure { LateWaitScan::Unsure } else { LateWaitScan::Unmet }
+}
+
+/// Records the stats of a value wait met via [`late_met_peek`] once it is
+/// actually consumed.
+pub(crate) fn record_late_met(marked: Option<bool>) {
+    LATE_STATS[13].fetch_add(1, Ordering::Relaxed);
+    if let Some(m) = marked {
+        crate::queues::met_at(m);
+    }
+}
+
+/// Side-effect-free probe equivalent to [`late_met`] for lookahead coalescing.
+pub(crate) fn late_met_peek(wait: &crate::list::ValueWait) -> Option<([u64; 2], Option<bool>)> {
+    match scan_line_for_wait(wait) {
+        LateWaitScan::Met(after, marked) => Some((after, marked)),
+        LateWaitScan::Unsure | LateWaitScan::Unmet => None,
+    }
+}
+
+/// A queue stands at `wait`, which memory does not meet now ([`late`]):
+/// whether it is met once the flights in the air have run.
+pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
+    match scan_line_for_wait(wait) {
+        LateWaitScan::Met(after, marked) => {
+            record_late_met(marked);
+            Some(after)
+        }
+        LateWaitScan::Unsure => {
+            settle_now(WHY_VALUE);
+            wait.met().then_some([0; 2])
+        }
+        LateWaitScan::Unmet => None,
+    }
 }
 
 /// Settles the flights in the air, if any ([`Host::settle`]), for reason
@@ -11670,6 +11817,14 @@ impl Host {
         Ok((marks, last))
     }
 
+    /// Latest fence value completed by the card on host queue `of`, or `None`
+    /// if the device has been removed (`GetCompletedValue() == u64::MAX`).
+    pub(crate) fn completed_fence(&self, of: usize) -> Option<u64> {
+        // SAFETY: a plain query.
+        let v = unsafe { self.fences[of].GetCompletedValue() };
+        (v != u64::MAX).then_some(v)
+    }
+
     /// Whether host queue `of` still has work signalled above `floor` that
     /// the card has not completed, checked without taking the `waited` or line locks.
     fn has_flights(&self, of: usize, floor: u64) -> bool {
@@ -13600,15 +13755,31 @@ impl HostList {
     /// would collide or the batch reached `RING` items.
     pub(crate) fn mesh_emu_push(&self, mut item: crate::mesh_emu::PendingMeshDraw) {
         let bit = 1u64 << item.slot_index;
+        let Some(bufs) = crate::mesh_emu::buffers() else {
+            return;
+        };
         let mut d = self.deferred();
-        if (d.mesh_emu_batch_mask & bit) != 0 || d.mesh_emu_batch.len() >= crate::mesh_emu::batch_limit() {
+        let used = if d.mesh_emu_batch.is_empty() { 0 } else { d.mesh_emu_batch_bytes };
+        let mut placed = bufs.place(&item, used);
+        if placed.is_none() || (d.mesh_emu_batch_mask & bit) != 0 || d.mesh_emu_batch.len() >= crate::mesh_emu::open_batch_limit()
+            || d.mesh_emu_in_flight.items.iter().any(|p| p.slot_index == item.slot_index)
+        {
+            if placed.is_none() {
+                crate::mesh_emu::note_no_room(&d.mesh_emu_batch, bufs.slot_bytes());
+            }
             let mut items = std::mem::take(&mut d.mesh_emu_batch);
             let mut tail = std::mem::take(&mut d.mesh_emu_om_tail);
             d.mesh_emu_batch_mask = 0;
+            let in_flight = !d.mesh_emu_in_flight.items.is_empty();
             drop(d);
             if !items.is_empty() || !tail.is_empty() {
+                crate::mesh_emu::note_closed(std::panic::Location::caller(), items.len());
                 self.trace_close(|| format!("mesh batch flush={} items={} tail={}", self.mesh_emu_flush_gen(), items.len(), tail.len()));
-                crate::mesh_emu::flush_batch(self, &items, &tail);
+                if in_flight || crate::mesh_emu::overlap_enabled() {
+                    (items, tail) = self.mesh_emu_step(items, tail);
+                } else {
+                    crate::mesh_emu::flush_batch(self, &items, &tail);
+                }
                 self.mesh_emu_flush_gen.fetch_add(1, Ordering::Relaxed);
             }
             items.clear();
@@ -13620,7 +13791,14 @@ impl HostList {
             if d.mesh_emu_om_tail.is_empty() && d.mesh_emu_om_tail.capacity() < tail.capacity() {
                 d.mesh_emu_om_tail = tail;
             }
+            placed = bufs.place(&item, 0);
         }
+        let Some((output_va, used)) = placed else {
+            debug_assert!(false, "a mesh draw is larger than the shared buffer");
+            return;
+        };
+        item.output_va = output_va;
+        d.mesh_emu_batch_bytes = used;
         if !d.mesh_emu_om_tail.is_empty() {
             item.pre_om = std::mem::take(&mut d.mesh_emu_om_tail);
         }
@@ -13633,6 +13811,21 @@ impl HostList {
         }
     }
 
+    /// Computes `items` and draws the batch computed before them, which `items` then
+    /// replaces as the one in flight. Returns the drawn batch's emptied containers.
+    fn mesh_emu_step(
+        &self,
+        items: Vec<crate::mesh_emu::PendingMeshDraw>,
+        tail: Vec<crate::mesh_emu::OmChange>,
+    ) -> (Vec<crate::mesh_emu::PendingMeshDraw>, Vec<crate::mesh_emu::OmChange>) {
+        let mut prev = std::mem::take(&mut self.deferred().mesh_emu_in_flight);
+        crate::mesh_emu::flush_overlapped(self, &prev, &items);
+        self.deferred().mesh_emu_in_flight = crate::mesh_emu::MeshInFlight { items, tail };
+        prev.items.clear();
+        prev.tail.clear();
+        (prev.items, prev.tail)
+    }
+
     /// Number of times [`HostList::flush_mesh_emu`] has emitted commands into
     /// this list so `draw::State` can invalidate cached root/PSO/topology state.
     pub(crate) fn mesh_emu_flush_gen(&self) -> u32 {
@@ -13640,6 +13833,7 @@ impl HostList {
     }
 
     /// Flushes any queued emulated mesh draws into `self.list` in 3 GPU phases.
+    #[track_caller]
     pub(crate) fn flush_mesh_emu(&self) {
         if !self.mesh_emu_holding.swap(false, Ordering::Relaxed) {
             return;
@@ -13653,8 +13847,20 @@ impl HostList {
             )
         };
         if !items.is_empty() || !tail.is_empty() {
+            crate::mesh_emu::note_closed(std::panic::Location::caller(), items.len());
             self.trace_close(|| format!("mesh batch flush={} items={} tail={}", self.mesh_emu_flush_gen(), items.len(), tail.len()));
-            crate::mesh_emu::flush_batch(self, &items, &tail);
+            let first = self.deferred().mesh_emu_in_flight.items.is_empty();
+            if first {
+                crate::mesh_emu::flush_batch(self, &items, &tail);
+            } else {
+                (items, tail) = self.mesh_emu_step(items, tail);
+            }
+            self.mesh_emu_flush_gen.fetch_add(1, Ordering::Relaxed);
+        }
+        // Nothing may be left computed and undrawn once the title's commands go on.
+        let last = std::mem::take(&mut self.deferred().mesh_emu_in_flight);
+        if !last.items.is_empty() || !last.tail.is_empty() {
+            crate::mesh_emu::flush_overlapped(self, &last, &[]);
             self.mesh_emu_flush_gen.fetch_add(1, Ordering::Relaxed);
         }
         items.clear();
@@ -13707,7 +13913,7 @@ impl HostList {
     /// and marks it as `NON_PIXEL_SHADER_RESOURCE`.
     pub(crate) fn mesh_emu_take_output(&self, idx: usize) -> D3D12_RESOURCE_STATES {
         self.mesh_emu_used.store(true, Ordering::Relaxed);
-        let bit = 1u64 << idx;
+        let bit = 1u64 << crate::mesh_emu::buffers().map_or(idx, |b| b.out_index(idx));
         let mut d = self.deferred();
         if (d.mesh_emu_out_srv & bit) != 0 {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -14296,6 +14502,8 @@ impl HostList {
             return;
         }
         let barrier = transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32));
+        // Mesh draws still waiting use the texture as it was before this barrier.
+        self.flush_mesh_emu();
         self.note_gpu_barrier_work();
         // SAFETY: an open list and a live texture.
         unsafe { self.list.ResourceBarrier(&[barrier]) };
@@ -17305,6 +17513,7 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
+            crate::mesh_emu::keep_learned();
             if crate::cardzones::times() || std::env::var_os("VODKA_RX_MESH_STATS").is_some_and(|v| v == "1") {
                 crate::mesh_emu::report(frames);
             }
@@ -20506,5 +20715,47 @@ mod mips_retire_batch_tests {
         let (empty, empty_bytes) = dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes);
         assert!(empty.is_empty());
         assert_eq!(empty_bytes, 0);
+    }
+
+    #[test]
+    fn coalesce_steps_blocks_overlapping_reads_and_opaque_run_but_allows_disjoint() {
+        use super::{Ask, Step, StepFrom, coalesce_steps_blocked, join_ranges};
+        let mut earlier_writes = Vec::new();
+        join_ranges(&mut earlier_writes, [(0x1000, 0x1040)]);
+
+        let mut backing = vec![0u8; 64];
+        let base_addr = backing.as_mut_ptr() as usize;
+        crate::shadow::register(0x7001, base_addr as u64, backing.len() as u64);
+        let shadow = crate::shadow::find(base_addr as u64, 64).expect("registered test shadow");
+
+        let fill_overlap = [Step::Fill(0x5000, 0x1020, 0x10, StepFrom::FillTable)];
+        assert!(coalesce_steps_blocked(&earlier_writes, &fill_overlap, []));
+        let copy_src_overlap = [Step::Copy(0x6000, 0x1038, 0x10, StepFrom::CopyRegion)];
+        assert!(coalesce_steps_blocked(&earlier_writes, &copy_src_overlap, []));
+        let copy_dst_overlap = [Step::Copy(0x0FF0, 0x6000, 0x20, StepFrom::CopyRegion)];
+        assert!(coalesce_steps_blocked(&earlier_writes, &copy_dst_overlap, []));
+        let host_read_overlap = [Step::HostRead(0x1000, 4, Box::new(|| {}))];
+        assert!(coalesce_steps_blocked(&earlier_writes, &host_read_overlap, []));
+        let ask = Ask::sizeless(crate::askwhy::Who::RootCbv);
+        let exact_overlap = [Step::Exact(shadow.clone(), 0x1010, 0x10, ask)];
+        assert!(coalesce_steps_blocked(&earlier_writes, &exact_overlap, []));
+        let refresh_overlap = [Step::Refresh(shadow.clone(), 0x1030, 0x20, ask)];
+        assert!(coalesce_steps_blocked(&earlier_writes, &refresh_overlap, []));
+        assert!(coalesce_steps_blocked(&earlier_writes, &[], [(0x1010, 0x1020)]));
+
+        let opaque_run = [Step::Run(Box::new(|| {}))];
+        assert!(coalesce_steps_blocked(&[], &opaque_run, []));
+        assert!(coalesce_steps_blocked(&earlier_writes, &opaque_run, []));
+
+        let disjoint = [
+            Step::Host(Box::new(|| {})),
+            Step::Fill(0x5000, 0x2000, 0x40, StepFrom::FillTable),
+            Step::Copy(0x6000, 0x3000, 0x40, StepFrom::CopyRegion),
+            Step::HostRead(0x4000, 0x10, Box::new(|| {})),
+            Step::Exact(shadow.clone(), 0x2040, 0x10, ask),
+            Step::Refresh(shadow, 0x2080, 0x10, ask),
+        ];
+        assert!(!coalesce_steps_blocked(&earlier_writes, &disjoint, [(0x7000, 0x7020)]));
+        crate::shadow::unregister(0x7001, base_addr as u64);
     }
 }

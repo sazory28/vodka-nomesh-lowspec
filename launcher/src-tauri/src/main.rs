@@ -447,12 +447,18 @@ fn guarded_pc_checks<T>(state: &Launcher, check: impl FnOnce() -> T) -> Reply<T>
 }
 
 #[tauri::command]
-async fn pc_checks(state: State<'_, Launcher>, config: Config, console: String, texture: String) -> Reply<Vec<pcsetup::Check>> {
+async fn pc_checks(
+    state: State<'_, Launcher>,
+    config: Config,
+    console: String,
+    texture: String,
+    wanted_texture: Option<String>,
+) -> Reply<Vec<pcsetup::Check>> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         guarded_pc_checks(&state, || {
             let root = runtime_root(&state, &config);
-            pcsetup::run_checks(&config, &root, &console, &texture)
+            pcsetup::run_checks(&config, &root, &console, &texture, wanted_texture.as_deref())
         })
     })
     .await
@@ -473,7 +479,17 @@ async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply
     .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
+fn shaders_prepared(cache_dir: PathBuf) -> bool {
+    pcsetup::shaders_prepared(&cache_dir)
+}
+
+#[tauri::command(async)]
+fn count_saves(data_dir: PathBuf) -> usize {
+    pcsetup::count_saves(&data_dir)
+}
+
+#[tauri::command(async)]
 fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
     pcsetup::find_saves(&data_dir, extra.as_deref())
 }
@@ -856,6 +872,8 @@ fn main() {
             open_link,
             pc_checks,
             pc_fix,
+            shaders_prepared,
+            count_saves,
             find_saves,
             import_saves,
         ])

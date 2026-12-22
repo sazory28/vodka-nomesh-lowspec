@@ -793,6 +793,41 @@ fn asked(most: usize) -> Option<usize> {
     }
 }
 
+/// The title's `built` kinds of async compute work without those `text` (hex) leaves out:
+/// `VODKA_RX_ASYNC_PASSES=0` sends them all to the graphics queue. Never adds one.
+fn async_passes(built: u32, text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    u32::from_str_radix(digits, 16).ok().map(|asked| built & asked)
+}
+
+fn limit_async(s: &Subrender, base: usize) {
+    let Ok(text) = std::env::var("VODKA_RX_ASYNC_PASSES") else { return };
+    let site = &s.async_passes;
+    let built = u32::from_le_bytes(site.old[1..5].try_into().expect("a mov of four bytes"));
+    let Some(passes) = async_passes(built, &text) else {
+        tracing::warn!("async compute: VODKA_RX_ASYNC_PASSES={text} is not a hex number; the title's choice stays");
+        return;
+    };
+    let mut new = site.old.to_vec();
+    new[1..5].copy_from_slice(&passes.to_le_bytes());
+    // SAFETY: the table is for this exact image, the bytes replaced are compared, and no
+    // title code runs yet.
+    match unsafe { larp_loader::patch(base + site.rva, site.old, &new) } {
+        Ok(_) => tracing::info!("async compute: the title's kinds of work {built:#x} limited to {passes:#x}"),
+        Err(e) => tracing::warn!("async compute: kinds of work not limited: {e}"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn async_passes_are_only_taken_out() {
+    assert_eq!(async_passes(0xDE4F, "0"), Some(0));
+    assert_eq!(async_passes(0xDE4F, " 0xffff "), Some(0xDE4F));
+    assert_eq!(async_passes(0xDE4F, "11"), Some(1));
+    assert_eq!(async_passes(0xDE4F, ""), None);
+}
+
 /// Gives the title in the image at `base` the recording threads
 /// [`asked`] says, if it is a build we have the table
 /// for. Call before any other hook is placed (a detour's moved
@@ -803,6 +838,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: none for this build (recording threads); the title keeps its {BUILT}");
         return;
     };
+    limit_async(s, base);
     // Eight at most: a recording thread's context takes a bit of a byte.
     let Some(threads) = asked((BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8)) else { return };
     let added = &s.added[..threads - BUILT];

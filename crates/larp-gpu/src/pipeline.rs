@@ -240,7 +240,10 @@ fn reload_dxil(container: &[u8], quad: bool) -> Option<Arc<[u8]>> {
         crate::shader_cache::host_shader(container)
     };
     match reloaded {
-        Ok(host) => Some(Arc::from(host.dxil)),
+        Ok(mut host) => {
+            crate::slim::swap(&mut host.dxil);
+            Some(Arc::from(host.dxil))
+        }
         Err(e) => {
             tracing::warn!(error = %e, quad, "shader: shed DXIL could not be reloaded from shader cache");
             None
@@ -382,7 +385,7 @@ impl Shader {
     }
     /// Sheds held DXIL when safely reloadable; returns bytes freed. Never sheds `container`.
     pub(crate) fn shed_dxil_if_safe(&self, quad: bool) -> Option<u64> {
-        self.shed_dxil_if_safe_with(quad, shed_dxil_enabled(), &crate::shader_cache::cached_dxil)
+        self.shed_dxil_if_safe_with(quad, shed_dxil_enabled(), &crate::slim::cached_dxil)
     }
     fn shed_dxil_if_safe_with(
         &self,
@@ -397,7 +400,7 @@ impl Shader {
         shed_slot(slot, &self.container, quad, probe)
     }
     pub(crate) fn shed_unreplaced_if_safe(&self) -> Option<u64> {
-        self.shed_unreplaced_if_safe_with(shed_dxil_enabled(), &crate::shader_cache::cached_dxil)
+        self.shed_unreplaced_if_safe_with(shed_dxil_enabled(), &crate::slim::cached_dxil)
     }
     fn shed_unreplaced_if_safe_with(
         &self,
@@ -815,7 +818,10 @@ pub fn shader_for_preparation(
     translated: Result<larp_shader::emit::HostShader, String>,
 ) -> Result<larp_shader::emit::HostShader, String> {
     let (mut host, without) = match translated {
-        Ok(host) => (host, false),
+        Ok(mut host) => {
+            crate::slim::swap(&mut host.dxil);
+            (host, false)
+        }
         Err(e) => (untranslated(container, hash, None, None).ok_or(e)?.host, true),
     };
     if let Some(stage) = crate::shader_replace::stage_name(host.stage) {
@@ -864,11 +870,12 @@ fn translate(
     if let Some(cell) = builder_spilled {
         let _ = cell.set(programs.iter().any(larp_shader::spill::is_spilled));
     }
-    let host = if quad_masked {
+    let mut host = if quad_masked {
         crate::shader_cache::host_shader_quad_masked(container)?
     } else {
         crate::shader_cache::host_shader(container)?
     };
+    crate::slim::swap(&mut host.dxil);
     Ok(native_half(host, programs))
 }
 
@@ -963,6 +970,41 @@ fn store_flags(program: &larp_shader::NativeProgram) -> (bool, bool, bool) {
         }
     }
     (stores, by_address, images)
+}
+
+/// Counts what the title's mesh and pixel programs store to, by stage. Reads the lab's
+/// cache only (`SLIM_CACHE`); `CLASS_OUT` gets a line per program that stores.
+#[cfg(test)]
+#[test]
+#[ignore = "a tool: reads the lab's shader cache"]
+fn classify_stores_of_mesh_and_pixel_programs() {
+    let var = |k: &str| std::path::PathBuf::from(std::env::var_os(k).unwrap_or_else(|| panic!("{k}")));
+    let bytes = std::fs::read(var("SLIM_CACHE").join("pipelines/created-shaders.bin")).unwrap();
+    let (mut at, mut seen) = (8, std::collections::HashSet::new());
+    let mut totals = std::collections::BTreeMap::new();
+    let (mut lines, mut sizes) = (String::new(), String::new());
+    while at + 4 <= bytes.len() {
+        let n = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let container = &bytes[at + 4..at + 4 + n];
+        at += 4 + n;
+        let hash = blake3::hash(container).to_hex()[..16].to_owned();
+        if !seen.insert(hash.clone()) { continue; }
+        let Ok(c) = larp_shader::Container::parse(container) else { continue };
+        let Some(part) = c.part(larp_shader::FourCC::DXIL) else { continue };
+        let Ok(programs) = larp_shader::native_programs(part.data) else { continue };
+        for p in &programs {
+            let flags = store_flags(p);
+            let stage = format!("{:?}", p.stage);
+            sizes += &format!("{hash} {stage} {} {} {}\n", if p.wave64 { 64 } else { 32 }, p.vgprs, p.code.len());
+            *totals.entry((stage.clone(), flags)).or_insert(0) += 1;
+            if flags != (false, false, false) && matches!(p.stage, larp_shader::HwStage::Ms | larp_shader::HwStage::Ps) {
+                lines += &format!("{hash} {stage} {flags:?}\n");
+            }
+        }
+    }
+    std::fs::write(var("CLASS_OUT"), lines).unwrap();
+    std::fs::write(var("CLASS_OUT").with_extension("sizes.txt"), sizes).unwrap();
+    for (k, n) in totals { eprintln!("{k:?} (stores, by address, images): {n}"); }
 }
 
 #[repr(C)]
@@ -1466,7 +1508,7 @@ static FUNCTIONS: Table<24> = {
     Table(f)
 };
 
-mod blobs;
+pub(crate) mod blobs;
 mod created;
 pub(crate) mod host;
 pub(crate) mod samplers;

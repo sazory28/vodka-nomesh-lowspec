@@ -123,6 +123,9 @@ pub struct LaunchOptions {
     pub lowspec_minimal_bvh: bool,
     pub lowspec_shadow_mesh: String,
     pub lowspec_ambient_profile: String,
+    /// How emulated mesh draws are batched: `auto` (grouped on tested cards only),
+    /// `grouped` or `safe` (the v1.4.1 way).
+    pub lowspec_mesh_profile: String,
     pub lowspec_mesh_slots: u8,
     pub lowspec_stream_large_pct: u8,
     pub lowspec_copy_cap_pct: u8,
@@ -176,6 +179,7 @@ impl Default for LaunchOptions {
             lowspec_minimal_bvh: true,
             lowspec_shadow_mesh: "extended".into(),
             lowspec_ambient_profile: "balanced".into(),
+            lowspec_mesh_profile: "auto".into(),
             lowspec_mesh_slots: 16,
             lowspec_stream_large_pct: 62,
             lowspec_copy_cap_pct: 45,
@@ -389,6 +393,13 @@ impl Config {
                     config.launch.lowspec_ambient_profile = defaults.lowspec_ambient_profile;
                     dirty = true;
                 }
+                if !matches!(
+                    config.launch.lowspec_mesh_profile.as_str(),
+                    "auto" | "grouped" | "safe"
+                ) {
+                    config.launch.lowspec_mesh_profile = defaults.lowspec_mesh_profile;
+                    dirty = true;
+                }
                 if !matches!(config.launch.lowspec_mesh_slots, 12 | 16 | 24 | 32) {
                     config.launch.lowspec_mesh_slots = defaults.lowspec_mesh_slots;
                     dirty = true;
@@ -518,6 +529,13 @@ impl Config {
                 "stock" | "balanced" | "performance"
             ),
             "Choose a supported ambient GI profile"
+        );
+        ensure!(
+            matches!(
+                options.lowspec_mesh_profile.as_str(),
+                "auto" | "grouped" | "safe"
+            ),
+            "Choose a supported geometry batching mode"
         );
         ensure!(
             matches!(options.lowspec_mesh_slots, 12 | 16 | 24 | 32),
@@ -951,6 +969,7 @@ mod tests {
         assert_eq!(loaded.launch.dstorage_cache_gb, None);
         assert_eq!(loaded.launch.lowspec_shadow_mesh, "extended");
         assert_eq!(loaded.launch.lowspec_mesh_slots, 16);
+        assert_eq!(loaded.launch.lowspec_mesh_profile, "auto");
         assert_eq!(loaded.launch.lowspec_fsr_variant, "standard");
         assert_eq!(loaded.theme.preset, "ember");
         assert!(loaded.theme.colors.is_empty());

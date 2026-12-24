@@ -55,9 +55,37 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 
-/// Bytes of a stripe: the heap's title range is cut into stripes of this
-/// size from address 0.
+/// Bytes of a stripe unless `VODKA_RX_HEAP_STRIPE_KB` says otherwise: the
+/// heap's title range is cut into stripes of this size from address 0.
+#[cfg(test)]
 const SPAN: usize = 64 << 10;
+
+/// The stripes' size as a shift (`VODKA_RX_HEAP_STRIPE_KB`: 4, 8, 16, 32 or
+/// 64, the default). A small queued copy holds its whole stripe off writes in
+/// place, so larger stripes queue ranges the copy never touches.
+fn stripe_shift() -> u32 {
+    static SHIFT: OnceLock<u32> = OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        if cfg!(test) {
+            return 16;
+        }
+        std::env::var("VODKA_RX_HEAP_STRIPE_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|kb| kb.is_power_of_two() && (4..=64).contains(kb))
+            .map_or(16, |kb| kb.trailing_zeros() + 10)
+    })
+}
+
+/// `VODKA_RX_HEAP_BUFFER=1`: buffered small writes mark their stripes when
+/// they are buffered, so a write in place elsewhere need not flush them one
+/// by one first and they are sent coalesced. A bridged gap lies in the
+/// stripes of the writes around it only while it is no longer than a stripe.
+pub(super) fn buffered(gap: u64) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VODKA_RX_HEAP_BUFFER").is_ok_and(|v| v.trim() == "1"))
+        && gap <= 1 << stripe_shift()
+}
 
 /// `LARP_HEAP_DIRECT=1` (opt-in, default off): whether the fed heap is requested
 /// in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Hosts without GPU
@@ -106,14 +134,15 @@ struct Marks {
 }
 
 fn stripes_of(from: usize, to: usize) -> std::ops::RangeInclusive<usize> {
-    from / SPAN..=(to - 1) / SPAN
+    let shift = stripe_shift();
+    from >> shift..=(to - 1) >> shift
 }
 
 impl Marks {
     /// For a heap of `heap_len` bytes whose first fill is queued: every
     /// stripe waits for its cut.
     fn new(heap_len: usize) -> Marks {
-        let stripes = heap_len.div_ceil(SPAN);
+        let stripes = heap_len.div_ceil(1 << stripe_shift());
         Marks {
             copy: (0..stripes).map(|_| AtomicU64::new(PENDING)).collect(),
             direct: (0..stripes).map(|_| AtomicU64::new(0)).collect(),
@@ -337,6 +366,13 @@ pub(super) fn write_order() -> std::sync::MutexGuard<'static, ()> {
     WRITE_ORDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Waits until every write in place decided so far has its bytes in the card
+/// buffer: each took [`write_order`] while the feed's lock was held, so with
+/// that lock held here none can be ahead of this one and none can join.
+pub(super) fn settle() {
+    drop(write_order());
+}
+
 /// Waits until the writes in place of `epoch` (decided before its cut) have
 /// their bytes in the card buffer: a short spin, then yields, then 1 ms sleep
 /// backoff to avoid Windows priority-inversion starvation. The feed's lock is
@@ -515,6 +551,26 @@ mod tests {
     fn no_upload_heaps_falls_back_to_the_copy_queue() {
         assert!(!mapped_heap_allowed(false));
         assert!(mapped_heap_allowed(true));
+    }
+
+    #[test]
+    fn settle_waits_for_a_write_still_landing() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let landed = AtomicBool::new(false);
+        let (held, holding) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let landed = &landed;
+            scope.spawn(move || {
+                let order = super::write_order();
+                held.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                landed.store(true, SeqCst);
+                drop(order);
+            });
+            holding.recv().unwrap();
+            super::settle();
+            assert!(landed.load(SeqCst), "settle returned before the older write landed");
+        });
     }
 
     #[test]

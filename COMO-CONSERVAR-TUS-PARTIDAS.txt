@@ -38,7 +38,8 @@ SI ACTUALIZAS ENCIMA DE TU CARPETA DE SIEMPRE
 ---------------------------------------------
 No tienes que hacer nada: el ZIP no trae carpeta "data" y no toca la tuya.
 Desde la v1.6.0 el launcher tambien se actualiza con un boton, en la misma
-carpeta, y conserva tus partidas.
+carpeta, y conserva tus partidas. El boton "Liberar espacio" (v1.7.0) solo
+borra la cache temporal de carga y nunca toca la carpeta "data".
 
 
 COPIA DE SEGURIDAD
@@ -85,7 +86,8 @@ IF YOU UPDATE OVER YOUR USUAL FOLDER
 ------------------------------------
 Nothing to do: the ZIP has no "data" folder and does not touch yours.
 From v1.6.0 on, the launcher also updates with one button, in the same
-folder, and keeps your saves.
+folder, and keeps your saves. The "Free space" button (v1.7.0) only clears
+the temporary loading cache and never touches the "data" folder.
 
 
 BACKUP

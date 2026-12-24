@@ -457,11 +457,68 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_PRESENT_MAX_INFLIGHT",
     "LARP_FRAME_PACING",
     "LARP_DSTORAGE_WORKERS",
+    "LARP_DSTORAGE_STORE_ZLIB",
+    "VODKA_RX_DSTORAGE_BURST",
+    "VODKA_RX_DSTORAGE_BURST_AT",
+    "VODKA_RX_DSTORAGE_BURST_LOW",
+    "LARP_RECORD_PRIORITY",
+    "LARP_MESH_FAST",
+    "LARP_MESH_EMU_SYNC",
+    "VODKA_RX_MESH_SHARED_EXACT_MB",
+    "VODKA_RX_ALIAS_TILE_SIZE",
+    "VODKA_RX_RAM_LOW_MB",
 ];
 
-fn default_dstorage_workers() -> &'static str {
-    let threads = std::thread::available_parallelism().map_or(8, usize::from);
+fn default_dstorage_workers(threads: usize) -> &'static str {
     if threads >= 16 { "3" } else { "2" }
+}
+
+/// Pure snapshot of the host values that drive v1.7.0 tuning decisions.
+#[derive(Clone, Copy, Debug)]
+struct HostProfile {
+    rdna1: bool,
+    vram_bytes: Option<usize>,
+    ram_bytes: Option<u64>,
+    logical_cores: usize,
+    card: GroupedMesh,
+}
+
+impl HostProfile {
+    fn from_hardware(hw: &crate::hardware::Hardware) -> Self {
+        Self {
+            rdna1: hw.is_rdna1(),
+            vram_bytes: hw.vram_bytes(),
+            ram_bytes: hw.ram_bytes(),
+            logical_cores: hw.logical_cores,
+            card: hw.grouped_mesh(),
+        }
+    }
+
+    fn current() -> Self {
+        let hw = crate::hardware::detect();
+        Self::from_hardware(&hw)
+    }
+}
+
+fn rdna1_fast_mesh_active(host: HostProfile, mesh_profile: &str, gpu_failed: bool) -> bool {
+    host.rdna1
+        && crate::hardware::rdna1_mesh_shared_mb(host.vram_bytes).is_some()
+        && grouped_mesh(mesh_profile, host.card, gpu_failed)
+}
+
+fn fast_mesh_needed_for_host(config: &Config, host: HostProfile, gpu_failed: bool) -> bool {
+    config.launch.lowspec_fast_mesh
+        && rdna1_fast_mesh_active(host, &config.launch.lowspec_mesh_profile, gpu_failed)
+}
+
+/// Whether this PC will actually launch with `LARP_MESH_FAST=1` for `config`.
+pub fn fast_mesh_needed(config: &Config, root: &Path) -> bool {
+    let (_, gpu) = mesh_card();
+    fast_mesh_needed_for_host(config, HostProfile::current(), mesh_failed(root, gpu))
+}
+
+fn cpu_wants_dstorage_burst(logical_cores: usize, ram_bytes: Option<u64>) -> bool {
+    logical_cores <= 12 && ram_bytes.is_some_and(|bytes| bytes >= 12 << 30)
 }
 
 /// Whether emulated mesh draws go out in groups of up to 64 that share one buffer.
@@ -543,6 +600,20 @@ fn prepare_command_for_adapter(
     kind: Kind,
     warp: Option<&std::ffi::OsStr>,
 ) -> Result<Command> {
+    let (card, gpu) = mesh_card();
+    let mut host = HostProfile::current();
+    host.card = *card;
+    prepare_command_for_host(config, root, kind, warp, host, gpu)
+}
+
+fn prepare_command_for_host(
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    warp: Option<&std::ffi::OsStr>,
+    host: HostProfile,
+    gpu: &str,
+) -> Result<Command> {
     let paths = &config.paths;
     config::validate_runner_target(&paths.larp_exe)?;
     if let Some(reason) = crate::cpu::incompatibility(&paths.larp_exe) {
@@ -595,10 +666,16 @@ fn prepare_command_for_adapter(
     };
     child.env("LARP_SHADER_REPLACE", &dir);
     let launch = &config.launch;
-    // Apply fast AMD FP shader math before Kind::Shaders returns so Prepare Shaders
-    // builds the exact same shader_opt cache fingerprint that Play uses.
-    if launch.lowspec_amd_fast_fp && !warp.is_some_and(|v| v == "1") && is_amd_host() {
+    let is_warp = warp.is_some_and(|v| v == "1");
+    let fast_rdna1 = fast_mesh_needed_for_host(config, host, mesh_failed(root, gpu));
+    // Apply fast AMD FP shader math and the RDNA 1 fast-mesh flag before
+    // Kind::Shaders returns so Prepare Shaders and Play use the exact same cache.
+    if launch.lowspec_amd_fast_fp && !is_warp && is_amd_host() {
         child.env("LARP_AMD_FAST_FP", "1");
+    }
+    child.env("LARP_MESH_FAST", if fast_rdna1 && !is_warp { "1" } else { "0" });
+    if fast_rdna1 && !is_warp {
+        child.env("VODKA_RX_MESH_JOIN", "1");
     }
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
@@ -807,7 +884,14 @@ fn prepare_command_for_adapter(
     if complete_load {
         child
             .env("VODKA_RX_PREPARE_ALL", "1")
-            .env("VODKA_RX_PREPARE_KEY", crate::pcsetup::complete_load_key(Some(&dir)));
+            .env(
+                "VODKA_RX_PREPARE_KEY",
+                crate::pcsetup::complete_load_key(
+                    Some(&dir),
+                    launch.lowspec_fast_mesh,
+                    launch.lowspec_amd_fast_fp,
+                ),
+            );
     }
     // Minutes of loading with nothing on screen look like a hang.
     if launch.hide_pipeline_banner && !complete_load {
@@ -871,15 +955,33 @@ fn prepare_command_for_adapter(
             "LARP_FRAME_PACING",
             if launch.lowspec_frame_pacing { "1" } else { "0" },
         )
-        .env("LARP_DSTORAGE_WORKERS", default_dstorage_workers());
-    let (card, gpu) = mesh_card();
-    if grouped_mesh(&launch.lowspec_mesh_profile, *card, mesh_failed(root, gpu)) {
+        .env("LARP_DSTORAGE_WORKERS", default_dstorage_workers(host.logical_cores))
+        .env("LARP_DSTORAGE_STORE_ZLIB", "0")
+        .env("VODKA_RX_RAM_LOW_MB", "0");
+    if cpu_wants_dstorage_burst(host.logical_cores, host.ram_bytes) {
+        child
+            .env("VODKA_RX_DSTORAGE_BURST", "4")
+            .env("VODKA_RX_DSTORAGE_BURST_AT", "128")
+            .env("VODKA_RX_DSTORAGE_BURST_LOW", "1");
+    }
+    if grouped_mesh(&launch.lowspec_mesh_profile, host.card, mesh_failed(root, gpu)) {
         child
             .env("VODKA_RX_MESH_SLOTS", "64")
             .env("LARP_MESH_EMU_MB", "4")
             .env("VODKA_RX_MESH_JOIN", "1")
             .env("VODKA_RX_MESH_STORES", "1")
             .env("VODKA_RX_GEOMETRY_COMPACT", "1");
+    }
+    if fast_rdna1 {
+        child
+            .env("LARP_MESH_EMU_SYNC", "precise")
+            .env("VODKA_RX_MESH_SLOTS", "128");
+        if let Some(mb) = crate::hardware::rdna1_mesh_shared_mb(host.vram_bytes) {
+            child.env("VODKA_RX_MESH_SHARED_EXACT_MB", mb);
+        }
+    }
+    if !rdna1_fast_mesh_active(host, &launch.lowspec_mesh_profile, mesh_failed(root, gpu)) {
+        child.env("VODKA_RX_ALIAS_TILE_SIZE", "0");
     }
     if launch.lowspec_direct_vram {
         child
@@ -1095,6 +1197,8 @@ struct Preparation {
     rejected_pipeline: bool,
     unsupported_mesh: bool,
     cache_error: bool,
+    fast_mesh_failed: u64,
+    fast_mesh_stalled: u64,
 }
 
 impl Preparation {
@@ -1124,11 +1228,25 @@ impl Preparation {
         (prepared.checked_add(skipped)? == total).then_some((prepared, total, pipelines))
     }
 
+    fn fast_mesh_summary(text: &str) -> Option<u64> {
+        let report = text.strip_prefix("fast_mesh ")?.trim_start();
+        let (counts, rest) = report.split_once(" prepared (")?;
+        let (prepared, total) = counts.split_once('/')?;
+        let (failed, skipped) = rest.strip_suffix(" skipped)")?.split_once(" failed, ")?;
+        Self::count(prepared)?;
+        Self::count(total)?;
+        let failed = Self::count(failed)?;
+        Self::count(skipped)?;
+        Some(failed)
+    }
+
     fn observe(&mut self, line: &Line) {
         if line.source == "stdout" {
             if let Some((prepared, total, pipelines)) = Self::summary(&line.text) {
                 self.no_shaders = (prepared == 0).then_some(total);
                 self.no_pipelines = pipelines == 0;
+            } else if let Some(failed) = Self::fast_mesh_summary(&line.text) {
+                self.fast_mesh_failed = failed;
             }
         } else if line.source == "stderr" {
             let Some((count, message)) = line
@@ -1138,11 +1256,14 @@ impl Preparation {
             else {
                 return;
             };
-            if Self::count(count).is_some_and(|n| n > 0) {
+            if let Some(n) = Self::count(count).filter(|&n| n > 0) {
                 self.cache_error |= message == "shader cache errors.";
                 self.rejected_pipeline |= message.starts_with("pipeline checks failed.");
                 self.unsupported_mesh |=
                     message == "mesh pipeline checks unsupported on this device.";
+                if message == "fast-mesh cache writes stalled and were not confirmed on disk." {
+                    self.fast_mesh_stalled = n;
+                }
             }
         }
     }
@@ -1151,6 +1272,21 @@ impl Preparation {
         self.cache_error
             || self.no_shaders.is_some()
             || (self.no_pipelines && (self.rejected_pipeline || self.unsupported_mesh))
+    }
+
+    fn fast_mesh_warning(&self) -> Option<String> {
+        match (self.fast_mesh_failed, self.fast_mesh_stalled) {
+            (0, 0) => None,
+            (failed, 0) => Some(format!(
+                "Prepare Shaders finished ({failed} fast-mesh failed). You can still play."
+            )),
+            (0, stalled) => Some(format!(
+                "Prepare Shaders finished ({stalled} fast-mesh unsaved). You can still play."
+            )),
+            (failed, stalled) => Some(format!(
+                "Prepare Shaders finished ({failed} fast-mesh failed, {stalled} unsaved). You can still play."
+            )),
+        }
     }
 }
 
@@ -1496,6 +1632,7 @@ impl Runner {
             config.launch.dlss_preset = DEFAULT.into();
         }
         let first = prepare_command(&config, &root, kind)?;
+        let prepared_fast_mesh = kind == Kind::Shaders && fast_mesh_needed(&config, &root);
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
         }
@@ -1569,12 +1706,20 @@ impl Runner {
                     }
                     Ok(report) if report.exit.success() => {
                         if kind == Kind::Shaders
-                            && let Err(error) =
-                                crate::pcsetup::mark_shaders_prepared(&config.paths.cache_dir)
+                            && let Err(error) = crate::pcsetup::mark_shaders_prepared(
+                                &config.paths.cache_dir,
+                                prepared_fast_mesh,
+                            )
                         {
                             output.note(format!("Could not note the prepared shaders: {error}"));
                         }
-                        format!("{} finished", kind.label())
+                        if kind == Kind::Shaders
+                            && let Some(warning) = report.diagnostics.preparation.fast_mesh_warning()
+                        {
+                            warning
+                        } else {
+                            format!("{} finished", kind.label())
+                        }
                     }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
@@ -3649,7 +3794,7 @@ mod tests {
     fn prepare_command_literal_keys() -> Vec<String> {
         let source = include_str!("process.rs");
         let start = source
-            .find("fn prepare_command_for_adapter(")
+            .find("fn prepare_command_for_host(")
             .expect("command builder in process.rs");
         // (up to its closing brace, the first line that is only `}`, whatever the line endings)
         let mut keys = Vec::new();
@@ -3954,17 +4099,26 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut cfg = shader_config(root);
+        let host = HostProfile {
+            rdna1: false,
+            vram_bytes: Some(8 << 30),
+            ram_bytes: Some(16 << 30),
+            logical_cores: 16,
+            card: GroupedMesh::No,
+        };
         let grouped = [
             ("VODKA_RX_MESH_SLOTS", "64"), ("LARP_MESH_EMU_MB", "4"), ("VODKA_RX_MESH_JOIN", "1"),
             ("VODKA_RX_MESH_STORES", "1"), ("VODKA_RX_GEOMETRY_COMPACT", "1"),
         ];
         cfg.launch.lowspec_mesh_profile = "grouped".into();
-        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        let child = prepare_command_for_host(&cfg, root, Kind::Play, None, host, "GTX 1070").unwrap();
         for (name, value) in grouped {
             assert_eq!(child_env(&child, name), Some(std::ffi::OsStr::new(value)), "{name}");
         }
+        assert_eq!(child_env(&child, "LARP_MESH_FAST"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "VODKA_RX_ALIAS_TILE_SIZE"), Some(std::ffi::OsStr::new("0")));
         cfg.launch.lowspec_mesh_profile = "safe".into();
-        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        let child = prepare_command_for_host(&cfg, root, Kind::Play, None, host, "GTX 1070").unwrap();
         assert_eq!(child_env(&child, "VODKA_RX_MESH_SLOTS"), Some(std::ffi::OsStr::new("16")));
         for (name, _) in &grouped[1..] {
             assert_eq!(child_env(&child, name), None, "{name}");
@@ -3995,9 +4149,22 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut cfg = shader_config(root);
-        // What `auto` picks depends on the PC the test runs on.
+        // Use an explicit host profile so the test does not depend on this PC.
+        let host = HostProfile {
+            rdna1: false,
+            vram_bytes: Some(8 << 30),
+            ram_bytes: Some(16 << 30),
+            logical_cores: 16,
+            card: GroupedMesh::No,
+        };
         cfg.launch.lowspec_mesh_profile = "safe".into();
-        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        let child = prepare_command_for_host(&cfg, root, Kind::Play, None, host, "RTX 3070").unwrap();
+        assert_eq!(child_env(&child, "LARP_DSTORAGE_STORE_ZLIB"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "VODKA_RX_RAM_LOW_MB"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "LARP_MESH_FAST"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "VODKA_RX_ALIAS_TILE_SIZE"), Some(std::ffi::OsStr::new("0")));
+        assert_eq!(child_env(&child, "LARP_RECORD_PRIORITY"), None);
+        assert_eq!(child_env(&child, "VODKA_RX_DSTORAGE_BURST"), None);
         assert_eq!(child_env(&child, "LARP_ASYNC_COMPUTE"), Some(std::ffi::OsStr::new("1")));
         assert_eq!(child_env(&child, "LARP_SUBRENDER_WORKERS"), None);
         assert_eq!(child_env(&child, "VODKA_RX_SKIP_DEAD_RT"), Some(std::ffi::OsStr::new("1")));
@@ -4101,5 +4268,168 @@ mod tests {
         cfg.launch.lowspec_fsr_variant = "hlx-full".into();
         let child = prepare_command(&cfg, root, Kind::Play).unwrap();
         assert_eq!(child_env(&child, "LARP_FSR_PATH"), Some(full.as_os_str()));
+    }
+
+    #[test]
+    fn v170_host_matrix_sets_rdna1_cpu_and_ram_flags_without_probing_this_pc() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fn os(s: &str) -> Option<&OsStr> { Some(OsStr::new(s)) }
+        let cards = [
+            ("RX 5500 4GB", HostProfile { rdna1: true, vram_bytes: Some(4 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::No }, "auto", false, None),
+            ("RX 5500 8GB", HostProfile { rdna1: true, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::Untested }, "auto", true, Some("256")),
+            ("RX 5600 XT 6GB", HostProfile { rdna1: true, vram_bytes: Some(6 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::Tested }, "auto", true, Some("128")),
+            ("RX 5600 XT 6GB Safe", HostProfile { rdna1: true, vram_bytes: Some(6 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::Tested }, "safe", false, None),
+            ("RX 5700 XT 8GB", HostProfile { rdna1: true, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 16, card: GroupedMesh::Untested }, "auto", true, Some("256")),
+            ("RX 580 8GB", HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::No }, "auto", false, None),
+            ("RX 6600 8GB", HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::No }, "auto", false, None),
+            ("GTX 1070 8GB", HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::Untested }, "auto", false, None),
+            ("RTX 3070 8GB", HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 16, card: GroupedMesh::No }, "auto", false, None),
+            ("Intel Arc A770 8GB", HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(8 << 30), logical_cores: 12, card: GroupedMesh::No }, "auto", false, None),
+        ];
+        for (label, host, profile, want_fast, want_shared) in cards {
+            let mut cfg = shader_config(root);
+            cfg.launch.lowspec_mesh_profile = profile.into();
+            let shaders = prepare_command_for_host(&cfg, root, Kind::Shaders, None, host, label).unwrap();
+            assert_eq!(child_env(&shaders, "LARP_MESH_FAST"), os(if want_fast { "1" } else { "0" }), "shaders {label}");
+            assert_eq!(
+                child_env(&shaders, "VODKA_RX_MESH_JOIN"),
+                want_fast.then_some(OsStr::new("1")),
+                "shaders join {label}"
+            );
+
+            let play = prepare_command_for_host(&cfg, root, Kind::Play, None, host, label).unwrap();
+            assert_eq!(child_env(&play, "LARP_DSTORAGE_STORE_ZLIB"), os("0"), "{label}");
+            assert_eq!(child_env(&play, "VODKA_RX_RAM_LOW_MB"), os("0"), "{label}");
+            assert_eq!(child_env(&play, "LARP_MESH_FAST"), os(if want_fast { "1" } else { "0" }), "{label}");
+            if want_fast {
+                assert_eq!(child_env(&play, "LARP_MESH_EMU_SYNC"), os("precise"), "{label}");
+                assert_eq!(child_env(&play, "VODKA_RX_MESH_SLOTS"), os("128"), "{label}");
+                assert_eq!(child_env(&play, "VODKA_RX_MESH_SHARED_EXACT_MB"), want_shared.map(OsStr::new), "{label}");
+                assert_eq!(child_env(&play, "VODKA_RX_ALIAS_TILE_SIZE"), None, "{label}");
+            } else {
+                assert_eq!(child_env(&play, "LARP_MESH_EMU_SYNC"), None, "{label}");
+                assert_eq!(child_env(&play, "VODKA_RX_MESH_SHARED_EXACT_MB"), None, "{label}");
+                assert_eq!(child_env(&play, "VODKA_RX_ALIAS_TILE_SIZE"), os("0"), "{label}");
+            }
+            if host.logical_cores <= 12 {
+                assert_eq!(child_env(&play, "LARP_RECORD_PRIORITY"), None, "{label}");
+                assert_eq!(child_env(&play, "LARP_DSTORAGE_WORKERS"), os("2"), "{label}");
+            } else {
+                assert_eq!(child_env(&play, "LARP_RECORD_PRIORITY"), None, "{label}");
+                assert_eq!(child_env(&play, "LARP_DSTORAGE_WORKERS"), os("3"), "{label}");
+            }
+            let want_burst = host.logical_cores <= 12 && host.ram_bytes.is_some_and(|b| b >= 12 << 30);
+            assert_eq!(child_env(&play, "VODKA_RX_DSTORAGE_BURST"), want_burst.then_some(OsStr::new("4")), "{label}");
+            assert_eq!(child_env(&play, "VODKA_RX_DSTORAGE_BURST_AT"), want_burst.then_some(OsStr::new("128")), "{label}");
+            assert_eq!(child_env(&play, "VODKA_RX_DSTORAGE_BURST_LOW"), want_burst.then_some(OsStr::new("1")), "{label}");
+        }
+        // Check 8 GB RAM vs 16 GB RAM explicitly at 12 threads.
+        let low_ram = HostProfile { rdna1: true, vram_bytes: Some(6 << 30), ram_bytes: Some(8 << 30), logical_cores: 12, card: GroupedMesh::Tested };
+        let play = prepare_command_for_host(&shader_config(root), root, Kind::Play, None, low_ram, "RX 5600 XT").unwrap();
+        assert_eq!(child_env(&play, "LARP_RECORD_PRIORITY"), None);
+        assert_eq!(child_env(&play, "VODKA_RX_DSTORAGE_BURST"), None);
+        // Turning off the Fast mesh path toggle on RX 5600 XT forces LARP_MESH_FAST=0.
+        let mut cfg = shader_config(root);
+        cfg.launch.lowspec_fast_mesh = false;
+        let off_play = prepare_command_for_host(&cfg, root, Kind::Play, None, low_ram, "RX 5600 XT").unwrap();
+        let off_shaders = prepare_command_for_host(&cfg, root, Kind::Shaders, None, low_ram, "RX 5600 XT").unwrap();
+        assert_eq!(child_env(&off_play, "LARP_MESH_FAST"), os("0"));
+        assert_eq!(child_env(&off_shaders, "LARP_MESH_FAST"), os("0"));
+        assert_eq!(child_env(&off_shaders, "VODKA_RX_MESH_JOIN"), None);
+        assert_eq!(child_env(&off_play, "LARP_MESH_EMU_SYNC"), None);
+        assert_eq!(child_env(&off_play, "VODKA_RX_MESH_SHARED_EXACT_MB"), None);
+        assert_eq!(child_env(&off_play, "VODKA_RX_MESH_SLOTS"), os("64"));
+        assert_eq!(child_env(&off_play, "VODKA_RX_ALIAS_TILE_SIZE"), None);
+    }
+
+    #[test]
+    fn fast_mesh_preparation_warns_without_marking_incomplete() {
+        let observe = |lines: &[(&'static str, &str)]| {
+            let mut d = Diagnostics::default();
+            for (source, text) in lines {
+                d.observe(
+                    Kind::Shaders,
+                    &Line { source, text: (*text).into() },
+                    &text.to_lowercase(),
+                );
+            }
+            d.preparation
+        };
+        let base = (
+            "stdout",
+            "prepared     10/10 shaders (8 cached, 2 newly translated, 5 pipelines, 0 skipped)",
+        );
+        let ok = observe(&[base, ("stdout", "fast_mesh    4/4 prepared (0 failed, 0 skipped)")]);
+        assert!(!ok.incomplete());
+        assert_eq!(ok.fast_mesh_warning(), None);
+
+        let failed = observe(&[base, ("stdout", "fast_mesh    2/4 prepared (2 failed, 0 skipped)")]);
+        assert!(!failed.incomplete());
+        assert_eq!(
+            failed.fast_mesh_warning().as_deref(),
+            Some("Prepare Shaders finished (2 fast-mesh failed). You can still play.")
+        );
+
+        let stalled = observe(&[
+            base,
+            ("stderr", "Shader preparation: 3 fast-mesh cache writes stalled and were not confirmed on disk."),
+        ]);
+        assert!(!stalled.incomplete());
+        assert_eq!(
+            stalled.fast_mesh_warning().as_deref(),
+            Some("Prepare Shaders finished (3 fast-mesh unsaved). You can still play.")
+        );
+
+        let both = observe(&[
+            base,
+            ("stderr", "Shader preparation: 1 fast-mesh cache writes stalled and were not confirmed on disk."),
+            ("stdout", "fast_mesh    1/4 prepared (2 failed, 1 skipped)"),
+        ]);
+        assert!(!both.incomplete());
+        assert_eq!(
+            both.fast_mesh_warning().as_deref(),
+            Some("Prepare Shaders finished (2 fast-mesh failed, 1 unsaved). You can still play.")
+        );
+
+        // Wrong stream or Play must not report a fast-mesh warning.
+        let mut wrong = Diagnostics::default();
+        wrong.observe(
+            Kind::Play,
+            &Line { source: "stdout", text: "fast_mesh    1/4 prepared (3 failed, 0 skipped)".into() },
+            "fast_mesh    1/4 prepared (3 failed, 0 skipped)",
+        );
+        wrong.observe(
+            Kind::Shaders,
+            &Line { source: "stdout", text: "Shader preparation: 2 fast-mesh cache writes stalled and were not confirmed on disk.".into() },
+            "shader preparation: 2 fast-mesh cache writes stalled and were not confirmed on disk.",
+        );
+        assert_eq!(wrong.preparation.fast_mesh_warning(), None);
+    }
+
+    #[test]
+    fn fast_mesh_needed_is_false_when_gpu_or_profile_does_not_use_it() {
+        let rx5600 = HostProfile { rdna1: true, vram_bytes: Some(6 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::Tested };
+        let rx5500_4gb = HostProfile { rdna1: true, vram_bytes: Some(4 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::No };
+        let rx6600 = HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 12, card: GroupedMesh::No };
+        let rtx3070 = HostProfile { rdna1: false, vram_bytes: Some(8 << 30), ram_bytes: Some(16 << 30), logical_cores: 16, card: GroupedMesh::No };
+        let mut cfg = Config::default();
+        cfg.launch.lowspec_fast_mesh = true;
+        cfg.launch.lowspec_mesh_profile = "auto".into();
+        assert!(fast_mesh_needed_for_host(&cfg, rx5600, false));
+        // Same rule as `grouped_mesh`: a GPU failure only retires it on a card it was not tested on.
+        assert!(fast_mesh_needed_for_host(&cfg, rx5600, true));
+        let untested = HostProfile { card: GroupedMesh::Untested, ..rx5600 };
+        assert!(fast_mesh_needed_for_host(&cfg, untested, false));
+        assert!(!fast_mesh_needed_for_host(&cfg, untested, true));
+        assert!(!fast_mesh_needed_for_host(&cfg, rx5500_4gb, false));
+        assert!(!fast_mesh_needed_for_host(&cfg, rx6600, false));
+        assert!(!fast_mesh_needed_for_host(&cfg, rtx3070, false));
+        cfg.launch.lowspec_mesh_profile = "safe".into();
+        assert!(!fast_mesh_needed_for_host(&cfg, rx5600, false));
+        cfg.launch.lowspec_mesh_profile = "auto".into();
+        cfg.launch.lowspec_fast_mesh = false;
+        assert!(!fast_mesh_needed_for_host(&cfg, rx5600, false));
     }
 }

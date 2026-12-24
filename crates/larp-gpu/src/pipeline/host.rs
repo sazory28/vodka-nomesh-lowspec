@@ -779,7 +779,31 @@ pub(crate) struct FastMeshPipeline {
     pub(crate) gfx_base_param: u32,
     pub(crate) gfx_map_param: u32,
     pub(crate) indexed: bool,
+    /// The compute step writes the index buffer alone.
+    pub(crate) indices_only: bool,
     pub(crate) used: std::sync::atomic::AtomicBool,
+}
+
+impl FastMeshPipeline {
+    pub(crate) fn draw(&self) -> crate::mesh_emu::FastDraw {
+        crate::mesh_emu::FastDraw {
+            cs_ib_param: self.cs_ib_param,
+            gfx_base_param: self.gfx_base_param,
+            gfx_map_param: self.gfx_map_param,
+        }
+    }
+}
+
+impl EmulatedMeshPipeline {
+    /// The fast pipeline a batched draw recorded now takes, if any.
+    pub(crate) fn batched_fast(&self) -> Option<&FastMeshPipeline> {
+        self.fast.as_ref().filter(|f| f.indexed && f.indices_only && self.fast_indirect_safe && crate::mesh_emu::fast_batch_now())
+    }
+
+    /// What a group of a batched draw takes of the output: its triangles' indices alone, or all.
+    pub(crate) fn batched_group_bytes(&self, fast: Option<&FastMeshPipeline>) -> u32 {
+        if fast.is_some() { self.info.max_primitives * 12 } else { self.info.group_bytes() }
+    }
 }
 
 fn mesh_fast_interface_matches(a: &larp_shader::emit::HostShader, b: &larp_shader::emit::HostShader) -> bool {
@@ -1087,6 +1111,304 @@ fn mesh_compute_extras(params: &mut Vec<D3D12_ROOT_PARAMETER1>, emu: &larp_shade
     (cs_uav_param, cs_base_param, cs_map_param)
 }
 
+/// Per-blob-name lock so concurrent threads preparing combinations that share
+/// a mesh shader never compile the same `mesh-fast-cs` pipeline simultaneously.
+/// Once the first thread finishes, `blobs::read` serves the queued blob to peers.
+fn fast_cs_gate(name: &str) -> Arc<std::sync::Mutex<()>> {
+    static GATES: OnceLock<std::sync::Mutex<HashMap<String, std::sync::Weak<std::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut map = GATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = map.get(name).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    if map.len() > 256 {
+        map.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let gate = Arc::new(std::sync::Mutex::new(()));
+    map.insert(name.to_owned(), Arc::downgrade(&gate));
+    gate
+}
+
+/// Pixel programs AMD's compiler cannot take behind a fast mesh vertex
+/// program: a null read inside `amdxc64.dll`, on an RX 5600 XT with every mesh
+/// program they are drawn with. The fault can be caught, but what the driver
+/// held stays held and other threads' creations then wait for good, so it is
+/// never asked: these draws keep the ordinary emulated path.
+fn fast_mesh_faults_driver(pixel: &str) -> bool {
+    const FAULTS: [&str; 1] = ["cad3ecfdcdcf2a7d"];
+    FAULTS.contains(&pixel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fast_mesh_on<S>(
+    device: &ID3D12Device,
+    ms_shader: &Arc<Shader>,
+    ms_host: &larp_shader::emit::HostShader,
+    ms_replaced: bool,
+    ms_stores: bool,
+    ms_stores_by_address: bool,
+    ms_stores_images: bool,
+    emu_meta: &larp_shader::emit::MeshEmu,
+    rest_stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
+    ps_dxil: Option<&[u8]>,
+    has_quad_stage: bool,
+    g: &GraphicsState,
+    sample_mask: u32,
+    state: &str,
+    guard_positions: bool,
+    cs_params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+    cs_samplers: &[D3D12_STATIC_SAMPLER_DESC],
+    mut push_stage: impl FnMut(
+        &Arc<Shader>,
+        D3D12_SHADER_VISIBILITY,
+        bool,
+        &mut Vec<D3D12_ROOT_PARAMETER1>,
+        &mut Vec<Box<D3D12_DESCRIPTOR_RANGE1>>,
+        &mut Vec<D3D12_STATIC_SAMPLER_DESC>,
+    ) -> Option<S>,
+) -> Option<(
+    ID3D12PipelineState,
+    ID3D12RootSignature,
+    u32,
+    ID3D12PipelineState,
+    ID3D12RootSignature,
+    Vec<S>,
+    u32,
+    u32,
+    u32,
+    bool,
+    bool,
+)> {
+    if !crate::mesh_emu::fast_enabled()
+        || ms_replaced || ms_stores
+        || ms_stores_by_address || ms_stores_images
+        || !ms_host.root_uavs.is_empty()
+        || has_quad_stage
+    {
+        return None;
+    }
+    if rest_stages.iter().any(|(shader, ..)| fast_mesh_faults_driver(&shader.hash)) {
+        return None;
+    }
+    use larp_shader::emit::{self, validator::Validator};
+    let (mut vs, indexed) = match crate::shader_cache::mesh_vertex_shader(&ms_shader.container, emu_meta, ps_dxil, true) {
+        Ok(vs) => (vs, true),
+        Err(_) if crate::mesh_emu::fast_requires_minimal() => return None,
+        Err(_) => (crate::shader_cache::mesh_vertex_shader(&ms_shader.container, emu_meta, ps_dxil, false).ok()?, false),
+    };
+    if !mesh_fast_interface_matches(ms_host, &vs) {
+        return None;
+    }
+    // Players have no validator beside the game; the lab checks every pair with it offline.
+    let mut validator = Validator::load(Validator::default_path().as_deref()).ok();
+    let mut valid = |dxil: &mut Vec<u8>| validator.as_mut().is_none_or(|v| match v.validate(dxil) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, shader = %ms_shader.hash, "mesh fast: DXIL validation failed");
+            false
+        }
+    });
+    let compatible = |cs: &larp_shader::emit::HostShader| {
+        mesh_fast_interface_matches(ms_host, cs)
+            && cs.mesh_emu.as_ref() == Some(emu_meta)
+    };
+    let minimal = if indexed {
+        crate::shader_cache::mesh_indices_shader(&ms_shader.container, true).ok()
+            .filter(compatible)
+            .and_then(|mut cs| valid(&mut cs.dxil).then_some(cs))
+    } else { None };
+    let indices_only = minimal.is_some();
+    if crate::mesh_emu::fast_requires_minimal() && !indices_only {
+        return None;
+    }
+    let cs = match minimal {
+        Some(cs) => cs,
+        None => {
+            let mut cs = crate::shader_cache::mesh_indices_shader(&ms_shader.container, false).ok()?;
+            if !compatible(&cs) { return None; }
+            if !valid(&mut cs.dxil) { return None; }
+            cs
+        }
+    };
+    if !valid(&mut vs.dxil) { return None; }
+    // An indexed vertex program checks its own position (`store_vs_outputs`).
+    let guard_gs = if guard_positions && !(indexed && indices_only) {
+        let mut gs = emit::mesh_position_guard_gs(&vs.dxil, ps_dxil).ok()?;
+        if !valid(&mut gs) { return None; }
+        Some(gs)
+    } else { None };
+    let descriptor = |kind, register, visibility| D3D12_ROOT_PARAMETER1 {
+        ParameterType: kind,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                ShaderRegister: register,
+                RegisterSpace: emit::MESH_EMU_SPACE,
+                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+            },
+        },
+        ShaderVisibility: visibility,
+    };
+    let cs_ib_param = cs_params.len() as u32;
+    cs_params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, D3D12_SHADER_VISIBILITY_ALL));
+    let (cs_root, cs_blob) = root_signature(device, cs_params, cs_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED).ok()?;
+    let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
+        CS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: cs.dxil.as_ptr().cast(),
+            BytecodeLength: cs.dxil.len(),
+        },
+        ..Default::default()
+    };
+    let name = super::blobs::name("mesh-fast-cs", &cs_blob, &[&cs.dxil], "");
+    let cs_pso = {
+        let cs_gate = fast_cs_gate(&name);
+        let _cs_guard = cs_gate.lock().unwrap_or_else(|e| e.into_inner());
+        super::blobs::pipeline(&name, "mesh-fast-cs", |cached| unsafe {
+            cached.create_or_fall_back(PipelineDesc::Compute(device, &with_cached(&cs_desc, cached.cached, |d, c| d.CachedPSO = c)))
+        }).ok()?
+    };
+    let mut params = Vec::new();
+    let mut ranges = Vec::new();
+    let mut samplers = Vec::new();
+    let mut bound = vec![push_stage(ms_shader, D3D12_SHADER_VISIBILITY_VERTEX, false,
+        &mut params, &mut ranges, &mut samplers)?];
+    for &(shader, visibility, sq) in rest_stages {
+        bound.push(push_stage(shader, visibility, sq, &mut params, &mut ranges, &mut samplers)?);
+    }
+    let gfx_srv_param = params.len() as u32;
+    params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, D3D12_SHADER_VISIBILITY_VERTEX));
+    let gfx_base_param = params.len() as u32;
+    params.push(D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Constants: D3D12_ROOT_CONSTANTS {
+                ShaderRegister: 0,
+                RegisterSpace: emit::MESH_EMU_SPACE,
+                Num32BitValues: 1,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+    });
+    let gfx_map_param = params.len() as u32;
+    params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, D3D12_SHADER_VISIBILITY_VERTEX));
+    let (gfx_root, gfx_blob) = root_signature(device, &params, &samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT).ok()?;
+    let ps_code = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: ps_dxil.map_or(std::ptr::null(), |d| d.as_ptr().cast()),
+        BytecodeLength: ps_dxil.map_or(0, |d| d.len()),
+    };
+    let gfx_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        pRootSignature: unsafe { std::mem::transmute_copy(&gfx_root) },
+        VS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: vs.dxil.as_ptr().cast(),
+            BytecodeLength: vs.dxil.len(),
+        },
+        PS: ps_code,
+        GS: guard_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| D3D12_SHADER_BYTECODE {
+            pShaderBytecode: gs.as_ptr().cast(),
+            BytecodeLength: gs.len(),
+        }),
+        BlendState: host_blend(&g.blend, &g.targets),
+        SampleMask: sample_mask,
+        RasterizerState: g.rasterizer,
+        DepthStencilState: g.depth,
+        IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        NumRenderTargets: g.targets.NumRenderTargets,
+        RTVFormats: g.targets.RTFormats,
+        DSVFormat: g.depth_format,
+        SampleDesc: g.samples,
+        ..Default::default()
+    };
+    let name = super::blobs::name("mesh-fast-gfx", &gfx_blob, &[&vs.dxil, ps_dxil.unwrap_or(&[]), guard_gs.as_deref().unwrap_or(&[])], state);
+    let gfx_pso = super::blobs::pipeline(&name, "mesh-fast-gfx", |cached| unsafe {
+        cached.create_or_fall_back(PipelineDesc::Graphics(device, &with_cached(&gfx_desc, cached.cached, |d, c| d.CachedPSO = c)))
+    }).ok()?;
+    tracing::info!(shader = %ms_shader.hash, indexed, indices_only, guarded = guard_positions, "mesh fast pipeline accepted");
+    Some((cs_pso, cs_root, cs_ib_param, gfx_pso, gfx_root, bound, gfx_srv_param, gfx_base_param, gfx_map_param, indexed, indices_only))
+}
+
+/// Offline warm for a saved emulated mesh combination using the exact same root
+/// signatures and cache keys as [`HostPipeline::new`]. Returns `Ok(true)` when
+/// accepted and cached, `Ok(false)` when ineligible or unsupported.
+pub(super) fn warm_fast_mesh_on(
+    device: &ID3D12Device,
+    shaders: &[Arc<Shader>],
+    g: &GraphicsState,
+    quad: bool,
+) -> Result<bool, String> {
+    let Some(ms_shader) = shaders.iter().find(|s| s.stage == "mesh") else {
+        return Ok(false);
+    };
+    if shaders.iter().any(|s| !matches!(s.stage, "mesh" | "pixel")) {
+        return Ok(false);
+    }
+    let ps_shader = shaders.iter().find(|s| s.stage == "pixel");
+    if quad && ps_shader.is_none() {
+        return Ok(false);
+    }
+    let Some(ms_translated) = ms_shader.translated() else {
+        return Ok(false);
+    };
+    let Some(emu_meta) = ms_translated.host.mesh_emu.as_ref() else {
+        return Ok(false);
+    };
+    let ps_dxil = match ps_shader {
+        Some(ps) => {
+            let Some(bytes) = ps.dxil_bytes(quad, false) else {
+                return Ok(false);
+            };
+            if bytes.is_empty() {
+                return Ok(false);
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+    let mut cs_params = Vec::new();
+    let mut cs_ranges = Vec::new();
+    let mut cs_samplers = Vec::new();
+    mesh_stage_root(
+        &ms_translated.host, D3D12_SHADER_VISIBILITY_ALL,
+        &mut cs_params, &mut cs_ranges, &mut cs_samplers,
+        &mut None, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(),
+    );
+    mesh_compute_extras(&mut cs_params, emu_meta);
+    let sample_mask = if quad { u32::MAX } else { g.sample_mask };
+    let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe().to_owned() };
+    let rest: Vec<(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)> = ps_shader
+        .into_iter()
+        .map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, quad))
+        .collect();
+    let guard_positions = larp_shader::emit::mesh_position_guard_enabled();
+    let made = build_fast_mesh_on(
+        device,
+        ms_shader,
+        &ms_translated.host,
+        ms_translated.replaced,
+        ms_translated.stores,
+        ms_translated.stores_by_address,
+        ms_translated.stores_images,
+        emu_meta,
+        &rest,
+        ps_dxil.as_deref(),
+        false,
+        g,
+        sample_mask,
+        &state,
+        guard_positions,
+        &mut cs_params,
+        &cs_samplers,
+        |shader, visibility, stage_quad, params, ranges, samplers| {
+            let t = if stage_quad { shader.quad_translated()? } else { shader.translated()? };
+            mesh_stage_root(
+                &t.host, visibility, params, ranges, samplers,
+                &mut None, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(),
+            );
+            Some(())
+        },
+    );
+    Ok(made.is_some())
+}
+
 pub(super) fn warm_mesh_compute(shader: &larp_shader::emit::HostShader) -> Result<(), String> {
     let host = host().ok_or("no runtime D3D12 device")?;
     warm_mesh_compute_on(&host.device, shader)
@@ -1110,8 +1432,15 @@ fn warm_mesh_compute_on(device: &ID3D12Device, shader: &larp_shader::emit::HostS
     };
     let name = super::blobs::name("mesh-emu-cs", &blob, &[&shader.dxil], "");
     super::blobs::pipeline(&name, "mesh-emu-cs", |cached| unsafe {
-        device.CreateComputePipelineState(&*with_cached(&desc, cached.cached, |d, c| d.CachedPSO = c))
+        cached.create_or_fall_back(PipelineDesc::Compute(device, &with_cached(&desc, cached.cached, |d, c| d.CachedPSO = c)))
     }).map(drop).map_err(|e| e.to_string())
+}
+
+#[test]
+fn only_the_known_pixel_programs_are_kept_off_the_fast_mesh_path() {
+    assert!(fast_mesh_faults_driver("cad3ecfdcdcf2a7d"));
+    assert!(!fast_mesh_faults_driver("cd6f13ce3abbf924"));
+    assert!(!fast_mesh_faults_driver(""));
 }
 
 fn mesh_replacement_retry(code: windows::core::HRESULT) -> bool {
@@ -1650,137 +1979,32 @@ impl HostPipeline {
                 Some(FusedMeshPipeline { cs_pso, cs_root, cs_ib_param })
             })();
             let fast = (|| -> Option<FastMeshPipeline> {
-                if !crate::mesh_emu::fast_enabled()
-                    || ms_translated.replaced || ms_translated.stores
-                    || ms_translated.stores_by_address || ms_translated.stores_images
-                    || !ms_translated.host.root_uavs.is_empty()
-                    || quad_stage.is_some()
-                {
-                    return None;
-                }
-                use larp_shader::emit::{self, validator::Validator};
-                let (mut vs, indexed) = match crate::shader_cache::mesh_vertex_shader(&ms_shader.container, &emu_meta, ps_dxil, true) {
-                    Ok(vs) => (vs, true),
-                    Err(_) if crate::mesh_emu::fast_requires_minimal() => return None,
-                    Err(_) => (crate::shader_cache::mesh_vertex_shader(&ms_shader.container, &emu_meta, ps_dxil, false).ok()?, false),
-                };
-                if !mesh_fast_interface_matches(&ms_translated.host, &vs) {
-                    return None;
-                }
-                let mut validator = Validator::load(Validator::default_path().as_deref()).ok()?;
-                let compatible = |cs: &larp_shader::emit::HostShader| {
-                    mesh_fast_interface_matches(&ms_translated.host, cs)
-                        && cs.mesh_emu.as_ref() == Some(&emu_meta)
-                };
-                let minimal = if indexed {
-                    crate::shader_cache::mesh_indices_shader(&ms_shader.container, true).ok()
-                        .filter(compatible)
-                        .and_then(|mut cs| {
-                            validator.validate(&mut cs.dxil).ok()?;
-                            Some(cs)
-                        })
-                } else { None };
-                let indices_only = minimal.is_some();
-                if crate::mesh_emu::fast_requires_minimal() && !indices_only {
-                    return None;
-                }
-                let cs = match minimal {
-                    Some(cs) => cs,
-                    None => {
-                        let mut cs = crate::shader_cache::mesh_indices_shader(&ms_shader.container, false).ok()?;
-                        if !compatible(&cs) { return None; }
-                        validator.validate(&mut cs.dxil).ok()?;
-                        cs
-                    }
-                };
-                validator.validate(&mut vs.dxil).ok()?;
-                let guard_gs = if guard_positions {
-                    let mut gs = emit::mesh_position_guard_gs(&vs.dxil, ps_dxil).ok()?;
-                    validator.validate(&mut gs).ok()?;
-                    Some(gs)
-                } else { None };
-                let descriptor = |kind, register, visibility| D3D12_ROOT_PARAMETER1 {
-                    ParameterType: kind,
-                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
-                            ShaderRegister: register,
-                            RegisterSpace: emit::MESH_EMU_SPACE,
-                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                let (cs_pso, cs_root, cs_ib_param, gfx_pso, gfx_root, bound, gfx_srv_param, gfx_base_param, gfx_map_param, indexed, indices_only) =
+                    build_fast_mesh_on(
+                        &host.device,
+                        ms_shader,
+                        &ms_translated.host,
+                        ms_translated.replaced,
+                        ms_translated.stores,
+                        ms_translated.stores_by_address,
+                        ms_translated.stores_images,
+                        &emu_meta,
+                        &stages[1..],
+                        ps_dxil,
+                        quad_stage.is_some(),
+                        g,
+                        sample_mask,
+                        &state,
+                        guard_positions,
+                        &mut cs_params,
+                        &cs_samplers,
+                        |shader, visibility, stage_quad, params, ranges, samplers| {
+                            push_stage(shader, visibility, stage_quad, params, ranges, samplers)
                         },
-                    },
-                    ShaderVisibility: visibility,
-                };
-                let cs_ib_param = cs_params.len() as u32;
-                cs_params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, D3D12_SHADER_VISIBILITY_ALL));
-                let (cs_root, cs_blob) = root_signature(&host.device, &cs_params, &cs_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED).ok()?;
-                let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                    pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
-                    CS: D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: cs.dxil.as_ptr().cast(),
-                        BytecodeLength: cs.dxil.len(),
-                    },
-                    ..Default::default()
-                };
-                let name = super::blobs::name("mesh-fast-cs", &cs_blob, &[&cs.dxil], "");
-                let cs_pso = super::blobs::pipeline(&name, "mesh-fast-cs", |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&cs_desc, cached.cached, |d, c| d.CachedPSO = c))
-                }).ok()?;
-                let mut params = Vec::new();
-                let mut ranges = Vec::new();
-                let mut samplers = Vec::new();
-                let mut bound = vec![push_stage(ms_shader, D3D12_SHADER_VISIBILITY_VERTEX, false,
-                    &mut params, &mut ranges, &mut samplers)?];
-                for &(shader, visibility, sq) in stages.iter().skip(1) {
-                    bound.push(push_stage(shader, visibility, sq, &mut params, &mut ranges, &mut samplers)?);
-                }
-                let gfx_srv_param = params.len() as u32;
-                params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, D3D12_SHADER_VISIBILITY_VERTEX));
-                let gfx_base_param = params.len() as u32;
-                params.push(D3D12_ROOT_PARAMETER1 {
-                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                        Constants: D3D12_ROOT_CONSTANTS {
-                            ShaderRegister: 0,
-                            RegisterSpace: emit::MESH_EMU_SPACE,
-                            Num32BitValues: 1,
-                        },
-                    },
-                    ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
-                });
-                let gfx_map_param = params.len() as u32;
-                params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, D3D12_SHADER_VISIBILITY_VERTEX));
-                let (gfx_root, gfx_blob) = root_signature(&host.device, &params, &samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT).ok()?;
-                let gfx_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-                    pRootSignature: unsafe { std::mem::transmute_copy(&gfx_root) },
-                    VS: D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: vs.dxil.as_ptr().cast(),
-                        BytecodeLength: vs.dxil.len(),
-                    },
-                    PS: ps_code,
-                    GS: guard_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: gs.as_ptr().cast(),
-                        BytecodeLength: gs.len(),
-                    }),
-                    BlendState: host_blend(&g.blend, &g.targets),
-                    SampleMask: sample_mask,
-                    RasterizerState: g.rasterizer,
-                    DepthStencilState: g.depth,
-                    IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
-                    PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-                    NumRenderTargets: g.targets.NumRenderTargets,
-                    RTVFormats: g.targets.RTFormats,
-                    DSVFormat: g.depth_format,
-                    SampleDesc: g.samples,
-                    ..Default::default()
-                };
-                let name = super::blobs::name("mesh-fast-gfx", &gfx_blob, &[&vs.dxil, ps_dxil.unwrap_or(&[]), guard_gs.as_deref().unwrap_or(&[])], &state);
-                let gfx_pso = super::blobs::pipeline(&name, "mesh-fast-gfx", |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(&gfx_desc, cached.cached, |d, c| d.CachedPSO = c))
-                }).ok()?;
-                tracing::info!(shader = %ms_shader.hash, indexed, indices_only, guarded = guard_positions, "mesh fast pipeline accepted");
+                    )?;
                 Some(FastMeshPipeline {
                     cs_pso, cs_root, cs_ib_param, gfx_pso, gfx_root,
-                    gfx_stages: bound, gfx_srv_param, gfx_base_param, gfx_map_param, indexed,
+                    gfx_stages: bound, gfx_srv_param, gfx_base_param, gfx_map_param, indexed, indices_only,
                     used: std::sync::atomic::AtomicBool::new(false),
                 })
             })();
@@ -2796,7 +3020,7 @@ fn root_key(
     RootKey { device: device.as_raw() as usize, flags: flags.0, params, samplers }
 }
 
-fn root_signature(
+pub(crate) fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],

@@ -1157,6 +1157,7 @@ struct VsState {
     /// The mesh group input (`v5`) and the joins that carry only it: the same in every lane of
     /// the group (`io.rs` refuses a program that reads it other than by first lane).
     group: HashSet<Value>,
+    alloc_counts: HashMap<Value, u32>,
 }
 
 struct MeshEmuState {
@@ -1296,7 +1297,7 @@ struct Lower<'a> {
     local_any: bool,
     /// With `exchange`: VGPR values every lane holds alike ([`lane_uniform`]); a first-lane
     /// read of one needs nothing from the other host wave.
-    uniform: HashSet<Value>,
+    uniform: UniformValues,
     /// Memoized [`Self::joined_alike_at`] results by `(Source pointer, use block)` so shared DAG
     /// nodes are O(1).
     joined_alike_memo: std::cell::RefCell<HashMap<(*const Source, usize), bool>>,
@@ -1994,6 +1995,298 @@ fn need(block: usize) {
     });
 }
 
+/// Proves which `v_readfirstlane_b32` scalar outputs in a mesh shader are pure
+/// `SetMeshOutputCounts` (`GS_ALLOC_REQ`) vertex/primitive counts used exclusively by the
+/// allocation/export epilogue (never feeding any memory access, arithmetic, or vertex export
+/// data). Maps each such `Value` to `max_vertices` (low M0 bits) or `max_primitives` (`<< 12`).
+/// From Larp-Navi (GPL-3.0-or-later, faf0c6e5).
+fn mesh_alloc_counts(p: &Program, max_vertices: u32, max_primitives: u32) -> HashMap<Value, u32> {
+    if max_vertices == 0 || max_primitives == 0 {
+        return HashMap::new();
+    }
+    let has_alloc = p.blocks.iter().any(|b| {
+        b.insts.iter().any(|i| {
+            i.name() == "s_sendmsg" && matches!(i.fields, Fields::Sopp { imm } if imm & 0xF == GS_ALLOC_REQ)
+        })
+    });
+    if !has_alloc {
+        return HashMap::new();
+    }
+    // Map each SSA Value to all real operand reads (excluding implicit masked-lane
+    // old-destination VGPR reads on VALU instructions that overwrite the register).
+    let mut inst_uses: HashMap<Value, Vec<(usize, usize)>> = HashMap::new();
+    let mut phi_uses: HashMap<Value, Vec<(usize, Value)>> = HashMap::new();
+    for (bi, b) in p.blocks.iter().enumerate() {
+        for phi in &b.phis {
+            for &a in &phi.args {
+                phi_uses.entry(a).or_default().push((bi, phi.value));
+            }
+        }
+        for (ii, inst) in b.insts.iter().enumerate() {
+            let valu_dst = match &inst.fields {
+                Fields::Valu(v) => match v.dst {
+                    Some(Operand::Vector { reg, dwords })
+                        if !v.src.iter().any(|op| match *op {
+                            Operand::Vector { reg: sr, dwords: sd } => sr < reg + dwords && reg < sr + sd,
+                            _ => false,
+                        }) =>
+                    {
+                        Some((reg, dwords))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            for &(r, rv) in &inst.reads {
+                if let (Reg::V(vr), Some((dr, dd))) = (r, valu_dst)
+                    && vr >= dr
+                    && vr < dr + dd
+                {
+                    continue;
+                }
+                inst_uses.entry(rv).or_default().push((bi, ii));
+            }
+        }
+    }
+
+    // Verify a block entered under a count-derived `s_and_saveexec` only performs exports
+    // (or primitive-index clamping feeding `exp target=20`) with no memory/side-effect ops.
+    let export_only_block = |bi: usize| -> bool {
+        p.blocks[bi].insts.iter().all(|inst| {
+            let name = inst.name();
+            match &inst.fields {
+                Fields::Exp { .. } => true,
+                Fields::Valu(v) if v.dpp.is_none() && v.sdwa.is_none() => {
+                    name.starts_with("v_cmp_")
+                        || name == "v_cndmask_b32"
+                        || name == "v_bfe_u32"
+                        || name == "v_and_b32"
+                        || name == "v_or_b32"
+                        || name == "v_mov_b32"
+                }
+                Fields::Sop { .. } => {
+                    name.starts_with("s_or_")
+                        || name.starts_with("s_and_")
+                        || name.starts_with("s_xor_")
+                        || name.starts_with("s_not_")
+                        || name.starts_with("s_mov_")
+                }
+                _ => false,
+            }
+        })
+    };
+
+    let mut out = HashMap::new();
+    for b in &p.blocks {
+        for inst in &b.insts {
+            if inst.name() != "v_readfirstlane_b32" {
+                continue;
+            }
+            let Some(&(_, root)) = inst.writes.iter().find(|(r, _)| matches!(r, Reg::S(_))) else {
+                continue;
+            };
+            // BFS over all transitive consumers of `root`.
+            let mut tainted: HashSet<Value> = HashSet::new();
+            let mut data_tainted: HashSet<Value> = HashSet::new();
+            let mut work: Vec<Value> = vec![root];
+            tainted.insert(root);
+            data_tainted.insert(root);
+            let mut saw_alloc = false;
+            let mut data_shifted12 = false;
+            let mut ok = true;
+
+            while let Some(v) = work.pop() {
+                if !ok {
+                    break;
+                }
+                if let Some(pus) = phi_uses.get(&v) {
+                    let is_data = data_tainted.contains(&v);
+                    for &(_, pv) in pus {
+                        if is_data {
+                            data_tainted.insert(pv);
+                        }
+                        if tainted.insert(pv) {
+                            work.push(pv);
+                        }
+                    }
+                }
+                let Some(ius) = inst_uses.get(&v) else {
+                    continue;
+                };
+                for &(ubi, uii) in ius {
+                    let uinst = &p.blocks[ubi].insts[uii];
+                    let uname = uinst.name();
+                    let is_data = data_tainted.contains(&v);
+                    match &uinst.fields {
+                        Fields::Sopp { imm } if uname == "s_sendmsg" && (*imm & 0xF) == GS_ALLOC_REQ => {
+                            saw_alloc = true;
+                        }
+                        Fields::Sopp { .. }
+                            if matches!(
+                                uname,
+                                "s_cbranch_vccz"
+                                    | "s_cbranch_vccnz"
+                                    | "s_cbranch_scc0"
+                                    | "s_cbranch_scc1"
+                                    | "s_cbranch_execz"
+                                    | "s_cbranch_execnz"
+                            ) => {}
+                        Fields::Exp { target, .. } => {
+                            if *target != 20 {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        Fields::Sop { .. } if uname == "s_and_saveexec_b64" || uname == "s_and_saveexec_b32" => {
+                            let body_ok = match p.blocks[ubi].exit {
+                                crate::ir::Exit::Branch { not_taken, .. } => export_only_block(not_taken),
+                                _ => false,
+                            };
+                            if !body_ok {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        Fields::Sop { src, .. }
+                            if uname == "s_lshl_b32"
+                                && matches!(src.get(1), Some(Operand::Const(140))) =>
+                        {
+                            if is_data {
+                                data_shifted12 = true;
+                            }
+                            for &(_, w) in &uinst.writes {
+                                if is_data {
+                                    data_tainted.insert(w);
+                                }
+                                if tainted.insert(w) {
+                                    work.push(w);
+                                }
+                            }
+                        }
+                        Fields::Sop { .. }
+                            if uname.starts_with("s_cmp_")
+                                || uname.starts_with("s_cselect_")
+                                || uname.starts_with("s_or_")
+                                || uname.starts_with("s_and_")
+                                || uname.starts_with("s_xor_")
+                                || uname.starts_with("s_andn2_")
+                                || uname.starts_with("s_orn2_")
+                                || uname.starts_with("s_not_")
+                                || uname.starts_with("s_mov_")
+                                || uname.starts_with("s_movk_") =>
+                        {
+                            if uinst.writes.iter().any(|(r, _)| matches!(r, Reg::S(c) if *c == EXEC || *c == EXEC + 1)) {
+                                ok = false;
+                                break;
+                            }
+                            let keeps_data = is_data && matches!(uname, "s_mov_b32" | "s_or_b32");
+                            for &(_, w) in &uinst.writes {
+                                if keeps_data {
+                                    data_tainted.insert(w);
+                                }
+                                if tainted.insert(w) {
+                                    work.push(w);
+                                }
+                            }
+                        }
+                        Fields::Valu(val)
+                            if val.dpp.is_none()
+                                && val.sdwa.is_none()
+                                && (uname.starts_with("v_cmp_")
+                                    || uname == "v_cndmask_b32"
+                                    || uname == "v_readfirstlane_b32") =>
+                        {
+                            if uinst.writes.iter().any(|(r, _)| matches!(r, Reg::S(c) if *c == EXEC || *c == EXEC + 1)) {
+                                ok = false;
+                                break;
+                            }
+                            // Only `v_readfirstlane_b32` or `v_cndmask_b32`'s data operands (`src0`/`src1`,
+                            // not its mask `src2`) preserve the direct data flow to M0.
+                            let keeps_data = is_data
+                                && (uname == "v_readfirstlane_b32"
+                                    || (uname == "v_cndmask_b32"
+                                        && val.src.iter().take(2).any(|op| match *op {
+                                            Operand::Scalar { code, .. } => uinst.read(Reg::S(code)) == Some(v),
+                                            Operand::Vector { reg, .. } => uinst.read(Reg::V(reg)) == Some(v),
+                                            _ => false,
+                                        })));
+                            for &(_, w) in &uinst.writes {
+                                if keeps_data {
+                                    data_tainted.insert(w);
+                                }
+                                if tainted.insert(w) {
+                                    work.push(w);
+                                }
+                            }
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ok && saw_alloc {
+                let count = if data_shifted12 { max_primitives } else { max_vertices };
+                out.insert(root, count);
+            }
+        }
+    }
+    out
+}
+
+/// Values proven identical across every lane ([`Self::all`]) or across every active lane
+/// of a specific SSA `EXEC` value ([`Self::for_exec`]).
+#[derive(Default)]
+pub(super) struct UniformValues {
+    /// Uniform in every lane regardless of `EXEC`.
+    pub(super) all: HashSet<Value>,
+    /// Uniform in every active lane of `(exec_val, guard)` — where `guard == None` means
+    /// unguarded (all lanes of `exec_val`) and `guard == Some(g)` means active lanes of `g`.
+    pub(super) for_exec: HashMap<Value, (Value, Option<Bool>)>,
+    /// Narrowing edges `child_exec -> parent_exec` (`child_exec ⊆ parent_exec`).
+    pub(super) exec_parent: HashMap<Value, Value>,
+}
+
+impl UniformValues {
+    fn exec_covers_map(parent: &HashMap<Value, Value>, outer: Value, mut inner: Value) -> bool {
+        for _ in 0..32 {
+            if inner == outer {
+                return true;
+            }
+            let Some(&up) = parent.get(&inner) else {
+                return false;
+            };
+            inner = up;
+        }
+        false
+    }
+
+    pub(super) fn holds(
+        &self,
+        x: Value,
+        cur_exec: Option<Value>,
+        cur_guard: Option<Bool>,
+        allow_guarded: bool,
+    ) -> bool {
+        if self.all.contains(&x) {
+            return true;
+        }
+        let Some(e_here) = cur_exec else {
+            return false;
+        };
+        let Some(&(e_write, g_write)) = self.for_exec.get(&x) else {
+            return false;
+        };
+        if !allow_guarded && (g_write.is_some() || cur_guard.is_some()) {
+            return false;
+        }
+        Self::exec_covers_map(&self.exec_parent, e_write, e_here)
+            && (g_write.is_none() || g_write == cur_guard)
+    }
+}
+
 /// VGPR values that are the same in every lane holding them (`all` is [`all_lane_blocks`]):
 /// written by an instruction every arriving lane runs (no guard), lane by lane, from scalars,
 /// constants and such values; or loaded from an address made of them. The compiler keeps
@@ -2064,6 +2357,222 @@ pub(super) fn lane_uniform(p: &Program, st: &Structured, all: &[bool]) -> HashSe
         }
     }
     same
+}
+
+/// [`lane_uniform`] for the mesh vertex program alone, which has no other lane to ask: also the
+/// lane masks, and what is alike in the lanes of one EXEC. From Larp-Navi (GPL-3.0-or-later,
+/// faf0c6e5). Every other program keeps the narrower rule and so its translation.
+pub(super) fn lane_uniform_exec(p: &Program, st: &Structured, all: &[bool]) -> UniformValues {
+    let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
+    let mut same: HashSet<Value> = HashSet::new();
+    let mut for_exec: HashMap<Value, (Value, Option<Bool>)> = HashMap::new();
+    let mut exec_parent: HashMap<Value, Value> = HashMap::new();
+    for b in crate::ir::reverse_postorder(&p.blocks) {
+        let block = &p.blocks[b];
+        let whole = block.preds.iter().all(|&q| all.get(q).copied().unwrap_or(false));
+        for phi in &block.phis {
+            if matches!(phi.reg, Reg::V(_) | Reg::S(_)) && whole && phi.args.iter().all(|a| same.contains(a)) {
+                same.insert(phi.value);
+            }
+        }
+        for (i, inst) in block.insts.iter().enumerate() {
+            let name = inst.name();
+            // Track EXEC narrowing chains (`child_exec ⊆ parent_exec`) so values uniform on an
+            // outer EXEC stay proven uniform inside nested `v_cmpx_*` / `s_and*_saveexec` scopes.
+            if let (Some(old_e), Some(new_e)) = (
+                inst.read(Reg::S(EXEC)),
+                inst.writes.iter().find(|&&(r, _)| r == Reg::S(EXEC)).map(|&(_, w)| w),
+            ) && new_e != old_e
+            {
+                let narrows = name.starts_with("v_cmpx_")
+                    || matches!(
+                        name,
+                        "s_and_saveexec_b64"
+                            | "s_and_saveexec_b32"
+                            | "s_andn2_saveexec_b64"
+                            | "s_andn2_saveexec_b32"
+                    )
+                    || (matches!(name, "s_and_b64" | "s_and_b32")
+                        && matches!(&inst.fields, Fields::Sop { src, .. } if src.iter().any(|op| matches!(op, Operand::Scalar { code, .. } if *code == EXEC))))
+                    || (matches!(name, "s_andn2_b64" | "s_andn2_b32")
+                        && matches!(&inst.fields, Fields::Sop { src, .. } if matches!(src.first(), Some(Operand::Scalar { code, .. }) if *code == EXEC)));
+                if narrows {
+                    exec_parent.insert(new_e, old_e);
+                }
+            }
+            let cur_guard = st.guards[b][i];
+            if let Fields::Sop { src, .. } = &inst.fields {
+                let mask_op = match name {
+                    "s_mov_b64"
+                    | "s_not_b64"
+                    | "s_and_b64"
+                    | "s_or_b64"
+                    | "s_xor_b64"
+                    | "s_andn2_b64"
+                    | "s_orn2_b64"
+                    | "s_nand_b64"
+                    | "s_nor_b64"
+                    | "s_xnor_b64"
+                    | "s_cselect_b64" => true,
+                    "s_mov_b32"
+                    | "s_not_b32"
+                    | "s_and_b32"
+                    | "s_or_b32"
+                    | "s_xor_b32"
+                    | "s_andn2_b32"
+                    | "s_orn2_b32"
+                    | "s_cselect_b32" => !p.wave64,
+                    _ => false,
+                };
+                if mask_op {
+                    let full_exec = all.get(b).copied().unwrap_or(false);
+                    let cur_exec = inst.read(Reg::S(EXEC));
+                    let mut used_exec_scope = cur_guard.is_some();
+                    let mut ok = true;
+                    for op in src {
+                        let op_ok = match *op {
+                            Operand::Const(128 | 193) => true, // 0 or -1: same bit in every lane
+                            Operand::Scalar { code: NULL, .. } => true,
+                            Operand::Scalar { code, .. } if code == EXEC || code == EXEC + 1 => {
+                                if full_exec && cur_guard.is_none() {
+                                    true
+                                } else if cur_exec.is_some() {
+                                    used_exec_scope = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Operand::Scalar { code, dwords } => (0..dwords).all(|k| {
+                                match inst.read(Reg::S(code + k)) {
+                                    Some(x) if same.contains(&x) => true,
+                                    Some(x) => match (cur_exec, for_exec.get(&x).copied()) {
+                                        (Some(e_here), Some((e_w, g_w)))
+                                            if UniformValues::exec_covers_map(&exec_parent, e_w, e_here)
+                                                && (g_w.is_none() || g_w == cur_guard) =>
+                                        {
+                                            used_exec_scope = true;
+                                            true
+                                        }
+                                        _ => false,
+                                    },
+                                    None => false,
+                                }
+                            }),
+                            _ => false,
+                        };
+                        if !op_ok {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        if !used_exec_scope {
+                            same.extend(inst.writes.iter().filter(|w| w.0 != Reg::Scc).map(|w| w.1));
+                        } else if let Some(e) = cur_exec {
+                            for &(reg, w) in &inst.writes {
+                                if reg != Reg::Scc {
+                                    for_exec.insert(w, (e, cur_guard));
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let ops: Vec<Operand> = match &inst.fields {
+                Fields::Valu(v)
+                    if v.dpp.is_none()
+                        && v.sdwa.is_none()
+                        && !name.starts_with("v_mbcnt")
+                        && !name.starts_with("v_cmpx")
+                        && !name.starts_with("v_div_fmas")
+                        && !name.contains("lane") =>
+                {
+                    let reads_dst = matches!(
+                        name,
+                        "v_fmac_f32" | "v_mac_f32" | "v_fmac_f16" | "v_mac_f16" | "v_swap_b32" | "v_swap_b16"
+                    ) || name.starts_with("v_dot");
+                    let mut ops = v.src.clone();
+                    if reads_dst && let Some(dst) = v.dst {
+                        ops.push(dst);
+                    }
+                    ops
+                }
+                Fields::Buffer { addr, rsrc, soffset, offen, idxen, lds, tfe, .. }
+                    if (name.starts_with("buffer_load_") || name.starts_with("tbuffer_load_"))
+                        && !lds
+                        && !tfe
+                        && matches!(soffset, Operand::Scalar { .. } | Operand::Const(_)) =>
+                {
+                    let mut v = vec![*rsrc, *soffset];
+                    if *offen || *idxen {
+                        v.push(*addr);
+                    }
+                    v
+                }
+                _ => continue,
+            };
+            let cur_exec = inst.read(Reg::S(EXEC));
+            let mut used_exec_scope = cur_guard.is_some();
+            let alike = ops.iter().all(|op| match *op {
+                Operand::Vector { reg, dwords } => {
+                    let read: Vec<Value> = inst
+                        .reads
+                        .iter()
+                        .filter(|r| matches!(r.0, Reg::V(x) if x >= reg && x < reg + dwords))
+                        .map(|r| r.1)
+                        .collect();
+                    !read.is_empty()
+                        && read.iter().all(|x| {
+                            if same.contains(x) {
+                                true
+                            } else if let (Some(e_here), Some((e_w, g_w))) = (cur_exec, for_exec.get(x).copied())
+                                && UniformValues::exec_covers_map(&exec_parent, e_w, e_here)
+                                && (g_w.is_none() || g_w == cur_guard)
+                            {
+                                used_exec_scope = true;
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                }
+                // a scalar is one value; a lane mask is not, unless a compare or uniform SOP op made it
+                Operand::Scalar { code, dwords } if code != NULL => (0..dwords).all(|k| {
+                    inst.read(Reg::S(code + k)).is_none_or(|x| {
+                        if !is_mask(x) || same.contains(&x) {
+                            true
+                        } else if let (Some(e_here), Some((e_w, g_w))) = (cur_exec, for_exec.get(&x).copied())
+                            && UniformValues::exec_covers_map(&exec_parent, e_w, e_here)
+                            && (g_w.is_none() || g_w == cur_guard)
+                        {
+                            used_exec_scope = true;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                }),
+                Operand::Const(251..=254) | Operand::Attr { .. } => false,
+                _ => true,
+            });
+            if alike {
+                if used_exec_scope {
+                    if let Some(e) = cur_exec {
+                        for &(reg, w) in &inst.writes {
+                            if reg != Reg::Scc {
+                                for_exec.insert(w, (e, cur_guard));
+                            }
+                        }
+                    }
+                } else {
+                    same.extend(inst.writes.iter().filter(|w| w.0 != Reg::Scc).map(|w| w.1));
+                }
+            }
+        }
+    }
+    UniformValues { all: same, for_exec, exec_parent }
 }
 
 /// VGPR values made of scalars ([`scalar_made`]).
@@ -4097,7 +4606,8 @@ impl<'a> Lower<'a> {
                         }
                         group.extend(more);
                     }
-                    vs = Some(VsState { plan, culled: None, slots: HashMap::new(), group });
+                    let alloc_counts = mesh_alloc_counts(p, ms.max_vertices, ms.max_primitives);
+                    vs = Some(VsState { plan, culled: None, slots: HashMap::new(), group, alloc_counts });
                 }
             } else {
                 s.threads = Some([ms.threads, 1, 1]);
@@ -4258,9 +4768,9 @@ impl<'a> Lower<'a> {
             local_ok: false,
             local_any: LOCAL_ANY.get(),
             uniform: match &exchange {
-                Some((_, false, all)) if !LOCAL_WAVES.get() => lane_uniform(p, x.st, all),
-                None => vs_all.as_ref().map_or_else(HashSet::new, |all| lane_uniform(p, x.st, all)),
-                _ => HashSet::new(),
+                Some((_, false, all)) if !LOCAL_WAVES.get() => UniformValues { all: lane_uniform(p, x.st, all), ..Default::default() },
+                None => vs_all.as_ref().map_or_else(UniformValues::default, |all| lane_uniform_exec(p, x.st, all)),
+                _ => UniformValues::default(),
             },
             joined_alike_memo: std::cell::RefCell::new(HashMap::new()),
             split_join_needed: false,
@@ -8206,6 +8716,10 @@ impl<'a> Lower<'a> {
                         }
                     }
                 }
+                Src::Guard => {
+                    let kept = self.s.m.f32(1.0f32.to_bits());
+                    store(self, 0, kept);
+                }
                 Src::Prim { dword_offset, avail_cols } => {
                     let n = out.sig.cols.min(avail_cols).min(4);
                     let loaded = (n > 0).then(|| {
@@ -8272,6 +8786,30 @@ impl<'a> Lower<'a> {
         let plan = std::rc::Rc::clone(&vs.plan);
         let targets: Vec<(V, Vec<(usize, u8)>)> =
             converted.iter().map(|&(slot, x)| (x, vs.slots.get(&slot).cloned().unwrap_or_default())).collect();
+        // A position that is not finite can hang AMD's rasterizer: it goes outside with the culled
+        // ones, and its clip distance takes the rest of its triangle along (`with_position_guard`).
+        let mut culled = culled;
+        if let Some(id) = plan.iter().position(|o| matches!(o.src, super::mesh_emu::OutputSource::Guard)) {
+            let mut lost = None;
+            for (x, outs) in &targets {
+                if outs.iter().any(|&(id, _)| plan[id].sig.kind == 3) {
+                    let exp = self.s.m.i32(0x7f80_0000);
+                    let bits = self.s.m.bin(c, Bin::And, *x, exp);
+                    let bad = self.s.m.cmp(c, pred::EQ, bits, exp);
+                    lost = Some(match lost {
+                        Some(l) => self.s.m.bin(c, Bin::Or, l, bad),
+                        None => bad,
+                    });
+                }
+            }
+            if let Some(lost) = lost {
+                culled = self.s.m.bin(c, Bin::Or, culled, lost);
+                let (out, kept) = (self.s.m.f32((-1e30f32).to_bits()), self.s.m.f32(1.0f32.to_bits()));
+                let v = self.s.m.select(c, lost, out, kept);
+                let (id_k, col_k) = (self.s.m.i32(id as u32), self.s.m.i8(0));
+                self.s.op(c, "storeOutput.f32", Attr::NoUnwind, self.s.t.void, 5, &[id_k, k0, col_k, v]);
+            }
+        }
         for (x, outs) in targets {
             for (id, col) in outs {
                 let sig = &plan[id].sig;
@@ -13175,10 +13713,22 @@ impl<'a> Lower<'a> {
                 let alike = match v.src.first() {
                     Some(&Operand::Vector { reg, .. }) => inst.read(Reg::V(reg)).is_some_and(|x| match &self.alike {
                         Some(al) => al.holds(x, self.cur_ir),
-                        None => self.uniform.contains(&x),
+                        None => self.uniform.holds(x, inst.read(Reg::S(EXEC)), self.x.st.guards[self.cur_ir][self.cur_inst], self.vs.is_some()),
                     }),
                     _ => self.exchange.is_some(),
                 };
+                if let Some(vs) = &self.vs {
+                    let of_vector = matches!(v.src.first(), Some(&Operand::Vector { .. }));
+                    let group = matches!(v.src.first(), Some(&Operand::Vector { reg, .. })
+                        if inst.read(Reg::V(reg)).is_some_and(|x| vs.group.contains(&x)));
+                    let lane_copied = inst.writes.first().is_some_and(|w| self.x.res.lane_copied_reads.contains(&w.1));
+                    if alike || group || lane_copied || !of_vector { return int(self, a); }
+                    if let Some(&count) = inst.writes.iter().find_map(|&(_, w)| vs.alloc_counts.get(&w)) {
+                        let c = self.s.m.i32(count);
+                        return int(self, c);
+                    }
+                    return Err("mesh vertex mode: a first-lane read of a value that differs between lanes");
+                }
                 if alike && self.alike.is_some() && v.dpp.is_none() && v.sdwa.is_none() {
                     // Every lane of the console wave holds the same there (`alike`), inside
                     // EXEC or not: the first lane's value is this lane's own. No other lane
@@ -18873,6 +19423,9 @@ pub(super) mod int_image_load_tests {
             !uniform.contains(&fmac_val),
             "v_fmac_f32 reading per-lane accumulator v0 must not be marked uniform"
         );
+        let exec = super::lane_uniform_exec(&program, &st, &all);
+        assert!(exec.all.contains(&mov_val));
+        assert!(!exec.all.contains(&fmac_val) && !exec.for_exec.contains_key(&fmac_val));
     }
 }
 

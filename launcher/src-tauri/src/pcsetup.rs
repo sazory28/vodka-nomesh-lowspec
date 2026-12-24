@@ -1171,39 +1171,77 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
     collect_sources(current, candidates, extra)
 }
 
-/// The translator that last finished preparing the shaders of a cache folder.
+/// The translator (and fast-mesh mode) that last finished preparing the shaders of a cache folder.
 const PREPARED_BY: &str = "shaders-prepared-by.txt";
 
-/// Notes that this version prepared the shaders of `cache_dir`.
-pub fn mark_shaders_prepared(cache_dir: &Path) -> std::io::Result<()> {
-    fs::write(cache_dir.join(PREPARED_BY), env!("VODKA_TRANSLATOR_ID"))
+/// Notes that this version prepared the shaders of `cache_dir`, and whether
+/// fast-mesh pipelines (`LARP_MESH_FAST=1`) were built in the same run.
+pub fn mark_shaders_prepared(cache_dir: &Path, fast_mesh: bool) -> std::io::Result<()> {
+    let note = format!("{};fast={}", env!("VODKA_TRANSLATOR_ID"), u8::from(fast_mesh));
+    fs::write(cache_dir.join(PREPARED_BY), note)
 }
 
-/// `ready`, `missing`, or `outdated`: the cache is full, but an earlier version
-/// prepared it and this one would translate the shaders again during play. A
-/// full cache without a note is from a version that did not leave one.
-pub fn shaders_state(cache_dir: &Path) -> &'static str {
+fn parse_prepared_by(text: &str) -> Option<(&str, Option<bool>)> {
+    let mut parts = text.trim().split(';');
+    let id = parts.next()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let mut fast = None;
+    for part in parts {
+        match part.trim() {
+            "fast=1" => fast = Some(true),
+            "fast=0" => fast = Some(false),
+            _ => {}
+        }
+    }
+    Some((id, fast))
+}
+
+fn shaders_state_for(cache_dir: &Path, translator_id: &str, wants_fast: bool) -> &'static str {
     if !shaders_prepared(cache_dir) {
         return "missing";
     }
-    match fs::read_to_string(cache_dir.join(PREPARED_BY)) {
-        Ok(id) if id.trim() == env!("VODKA_TRANSLATOR_ID") => "ready",
-        _ => "outdated",
+    let raw = match fs::read_to_string(cache_dir.join(PREPARED_BY)) {
+        Ok(raw) => raw,
+        Err(_) => return "outdated",
+    };
+    match parse_prepared_by(&raw) {
+        Some((id, _)) if id != translator_id => "outdated",
+        Some((_, Some(false))) | Some((_, None)) if wants_fast => "outdated-fast",
+        Some(_) => "ready",
+        None => "outdated",
     }
+}
+
+/// `ready`, `missing`, `outdated` (translator changed, e.g. v1.6.0 -> v1.7.0),
+/// or `outdated-fast` (same translator, prepared without fast-mesh while this
+/// PC now wants it). Going from fast-mesh ON to OFF stays `ready`.
+pub fn shaders_state(cache_dir: &Path, wants_fast: bool) -> &'static str {
+    shaders_state_for(cache_dir, env!("VODKA_TRANSLATOR_ID"), wants_fast)
 }
 
 /// Raised by hand when the engine's own way of preparing everything changes.
 const COMPLETE_LOAD_REVISION: &str = "p1";
 
 /// What a complete loading is good for: this graphics driver, this version's
-/// shader translator and the replaced shaders in use. The engine repeats what
-/// it must when any is another one.
-pub fn complete_load_key(shader_replace: Option<&Path>) -> String {
+/// shader translator, the replaced shaders in use, and the fast-mesh / AMD FP
+/// switches. The engine repeats what it must when any is another one.
+pub fn complete_load_key(
+    shader_replace: Option<&Path>,
+    lowspec_fast_mesh: bool,
+    lowspec_amd_fast_fp: bool,
+) -> String {
     // NVIDIA's version carries its release number after it.
     let driver = crate::hardware::detect().driver_version;
     let driver = driver.as_deref().and_then(|v| v.split(' ').next()).unwrap_or("unknown");
     let replaced = shader_replace.map_or(0, folder_id);
-    format!("{driver};{};{replaced:016x};{COMPLETE_LOAD_REVISION}", env!("VODKA_TRANSLATOR_ID"))
+    format!(
+        "{driver};{};{replaced:016x};{COMPLETE_LOAD_REVISION};fast={};fp={}",
+        env!("VODKA_TRANSLATOR_ID"),
+        u8::from(lowspec_fast_mesh),
+        u8::from(lowspec_amd_fast_fp),
+    )
 }
 
 /// Identifies the files directly in `dir`, by name and content (FNV-1a).
@@ -1947,14 +1985,50 @@ mod tests {
         };
         fill(20);
         assert!(!shaders_prepared(temp.path()));
-        assert_eq!(shaders_state(temp.path()), "missing");
+        assert_eq!(shaders_state(temp.path(), false), "missing");
         fill(60);
         assert!(shaders_prepared(temp.path()));
-        assert_eq!(shaders_state(temp.path()), "outdated");
+        assert_eq!(shaders_state(temp.path(), false), "outdated");
         fs::write(temp.path().join(PREPARED_BY), "0123456789abcdef").unwrap();
-        assert_eq!(shaders_state(temp.path()), "outdated");
-        mark_shaders_prepared(temp.path()).unwrap();
-        assert_eq!(shaders_state(temp.path()), "ready");
+        assert_eq!(shaders_state(temp.path(), false), "outdated");
+        assert_eq!(shaders_state(temp.path(), true), "outdated");
+        mark_shaders_prepared(temp.path(), false).unwrap();
+        assert_eq!(shaders_state(temp.path(), false), "ready");
+        assert_eq!(shaders_state(temp.path(), true), "outdated-fast");
+        mark_shaders_prepared(temp.path(), true).unwrap();
+        assert_eq!(shaders_state(temp.path(), true), "ready");
+        assert_eq!(shaders_state(temp.path(), false), "ready");
+    }
+
+    #[test]
+    fn v160_cache_prepares_once_and_current_fast_flag_is_directional() {
+        let temp = tempfile::tempdir().unwrap();
+        for n in (0..256usize).step_by(32) {
+            let shard = temp.path().join("shaders").join(format!("{n:02x}"));
+            fs::create_dir_all(&shard).unwrap();
+            for entry in 0..60 {
+                fs::write(shard.join(entry.to_string()), b"").unwrap();
+            }
+        }
+        // Upgrading from v1.6.0 (old translator ID, no fast= suffix) triggers one prepare.
+        fs::write(temp.path().join(PREPARED_BY), "legacy1600000000").unwrap();
+        assert_eq!(shaders_state(temp.path(), true), "outdated");
+        assert_eq!(shaders_state(temp.path(), false), "outdated");
+        // After that single run with fast=1, both ON and OFF are ready.
+        mark_shaders_prepared(temp.path(), true).unwrap();
+        assert_eq!(shaders_state(temp.path(), true), "ready");
+        assert_eq!(shaders_state(temp.path(), false), "ready");
+        // Current translator ID without fast= suffix needs fast-mesh prep only when fast is wanted.
+        fs::write(temp.path().join(PREPARED_BY), env!("VODKA_TRANSLATOR_ID")).unwrap();
+        assert_eq!(shaders_state(temp.path(), false), "ready");
+        assert_eq!(shaders_state(temp.path(), true), "outdated-fast");
+        // Prepared with fast=0 -> OFF stays ready, ON warns `outdated-fast`.
+        mark_shaders_prepared(temp.path(), false).unwrap();
+        assert_eq!(shaders_state(temp.path(), false), "ready");
+        assert_eq!(shaders_state(temp.path(), true), "outdated-fast");
+        // Empty/corrupt marker falls back to `outdated`.
+        fs::write(temp.path().join(PREPARED_BY), "   ").unwrap();
+        assert_eq!(shaders_state(temp.path(), false), "outdated");
     }
 
     #[test]
@@ -1979,12 +2053,14 @@ mod tests {
         let shaders = temp.path().join("shader-replace");
         fs::create_dir(&shaders).unwrap();
         fs::write(shaders.join("a.dxil"), "1").unwrap();
-        let key = complete_load_key(Some(&shaders));
-        assert_eq!(key, complete_load_key(Some(&shaders)));
-        assert_eq!(key.split(';').count(), 4, "{key}");
+        let key = complete_load_key(Some(&shaders), true, true);
+        assert_eq!(key, complete_load_key(Some(&shaders), true, true));
+        assert_eq!(key.split(';').count(), 6, "{key}");
         assert_eq!(key.split(';').nth(1), Some(env!("VODKA_TRANSLATOR_ID")));
+        assert_ne!(key, complete_load_key(Some(&shaders), false, true));
+        assert_ne!(key, complete_load_key(Some(&shaders), true, false));
         fs::write(shaders.join("a.dxil"), "2").unwrap();
-        assert_ne!(key, complete_load_key(Some(&shaders)));
+        assert_ne!(key, complete_load_key(Some(&shaders), true, true));
     }
 
     #[test]

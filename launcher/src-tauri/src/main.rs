@@ -256,7 +256,7 @@ fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
             update.unwrap_err().to_string(),
             "Another installation or update is already in progress"
         );
-        Ok(())
+        Ok(Vec::new())
     })
     .unwrap();
     freeze_for_update(&state, || Ok(())).unwrap();
@@ -354,7 +354,7 @@ async fn runtime_status(larp_exe: PathBuf) -> Reply<Vec<runtimes::Status>> {
 fn runtime_operation(
     state: &Launcher,
     exe: &Path,
-    action: impl FnOnce(&Path) -> Result<()>,
+    action: impl FnOnce(&Path) -> Result<Vec<(&'static str, Vec<String>)>>,
 ) -> Result<Vec<runtimes::Status>> {
     let (_operation, settings) = begin_operation(state, "An installation is already in progress")
         .map_err(anyhow::Error::msg)?;
@@ -364,8 +364,10 @@ fn runtime_operation(
         "Stop the current LARP operation before installing runtimes"
     );
     let root = process::runtime_dir(exe)?;
-    action(&root)?;
-    Ok(runtimes::list(Some(&root)))
+    let warnings = action(&root)?;
+    let mut list = runtimes::list(Some(&root));
+    runtimes::attach_license_warnings(&mut list, &warnings);
+    Ok(list)
 }
 
 #[tauri::command]
@@ -490,15 +492,26 @@ async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply
 }
 
 #[tauri::command(async)]
-fn shaders_state(cache_dir: PathBuf) -> &'static str {
-    pcsetup::shaders_state(&cache_dir)
+fn shaders_state(state: State<'_, Launcher>, config: Config) -> &'static str {
+    let root = runtime_root(&state, &config);
+    pcsetup::shaders_state(
+        &config.paths.cache_dir,
+        process::fast_mesh_needed(&config, &root),
+    )
 }
 
 #[tauri::command(async)]
 fn complete_load_state(config: Config) -> &'static str {
     let root = config.paths.larp_exe.parent().unwrap_or(std::path::Path::new(""));
     let shaders = process::shader_replace_dir(&config.paths, root);
-    pcsetup::complete_load_state(&config.paths.cache_dir, &pcsetup::complete_load_key(shaders.as_deref()))
+    pcsetup::complete_load_state(
+        &config.paths.cache_dir,
+        &pcsetup::complete_load_key(
+            shaders.as_deref(),
+            config.launch.lowspec_fast_mesh,
+            config.launch.lowspec_amd_fast_fp,
+        ),
+    )
 }
 
 #[tauri::command(async)]
@@ -623,6 +636,217 @@ fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
     assert!(open_cache(missing.clone()).is_err());
     assert!(!missing.exists());
     assert!(open_cache(PathBuf::from(".")).is_err());
+}
+
+const DSTORAGE_CACHE_FILES: [&str; 2] = ["data.bin", "index.bin"];
+
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn normalized_for_compare(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    if b.as_os_str().is_empty() {
+        return false;
+    }
+    let left = normalized_for_compare(a);
+    let right = normalized_for_compare(b);
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            let s = p.to_string_lossy().to_ascii_lowercase();
+            let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+            s.trim_end_matches('\\').to_owned()
+        };
+        let (l, r) = (norm(&left), norm(&right));
+        let lp = Path::new(&l);
+        let rp = Path::new(&r);
+        lp.starts_with(rp) || rp.starts_with(lp)
+    }
+    #[cfg(not(windows))]
+    {
+        left.starts_with(&right) || right.starts_with(&left)
+    }
+}
+
+fn dstorage_cache_target(cache_dir: &Path, game_dir: &Path, data_dir: &Path) -> Result<Option<(PathBuf, u64)>> {
+    validate_path("cacheDir", cache_dir)?;
+    let cache_meta = fs::symlink_metadata(cache_dir)
+        .with_context(|| "The cache folder does not exist yet. Prepare shaders first.")?;
+    ensure!(!is_reparse_point(&cache_meta), "Refusing to clear a linked cache folder.");
+    ensure!(cache_meta.is_dir(), "The cache path is not a folder.");
+    ensure!(!paths_overlap(cache_dir, game_dir), "Cache folder must be separate from the game folder.");
+    ensure!(!paths_overlap(cache_dir, data_dir), "Cache folder must be separate from the saves folder.");
+
+    let dir = cache_dir.join("dstorage");
+    let dir_meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("Reading the dstorage cache folder"),
+    };
+    ensure!(!is_reparse_point(&dir_meta), "Refusing to clear a linked dstorage folder.");
+    ensure!(dir_meta.is_dir(), "Expected dstorage inside cache to be a folder.");
+    ensure!(
+        dir.parent() == Some(cache_dir) && dir.file_name() == Some(std::ffi::OsStr::new("dstorage")),
+        "Unexpected dstorage cache path."
+    );
+
+    let mut total = 0u64;
+    for name in DSTORAGE_CACHE_FILES {
+        let file = dir.join(name);
+        let meta = match fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("Reading {name}")),
+        };
+        ensure!(!is_reparse_point(&meta), "Refusing to clear a linked cache file.");
+        ensure!(meta.is_file(), "Expected {name} to be a regular file.");
+        total = total.saturating_add(meta.len());
+    }
+    Ok(Some((dir, total)))
+}
+
+fn free_dstorage_cache_in(busy: bool, cache_dir: &Path, game_dir: &Path, data_dir: &Path) -> Result<u64> {
+    ensure!(!busy, "Close the game before clearing the cache.");
+    let Some((dir, _)) = dstorage_cache_target(cache_dir, game_dir, data_dir)? else {
+        return Ok(0);
+    };
+    let mut freed = 0u64;
+    for name in DSTORAGE_CACHE_FILES {
+        let file = dir.join(name);
+        let meta = match fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("Reading {name}")),
+        };
+        ensure!(!is_reparse_point(&meta), "Refusing to clear a linked cache file.");
+        ensure!(meta.is_file(), "Expected {name} to be a regular file.");
+        let len = meta.len();
+        if let Err(error) = fs::remove_file(&file) {
+            if matches!(error.raw_os_error(), Some(32 | 33)) || error.kind() == std::io::ErrorKind::PermissionDenied {
+                anyhow::bail!("Close the game before clearing the cache.");
+            }
+            return Err(error).with_context(|| format!("Removing {name}"));
+        }
+        freed = freed.saturating_add(len);
+    }
+    Ok(freed)
+}
+
+#[tauri::command]
+fn dstorage_cache_bytes(cache_dir: PathBuf, game_dir: PathBuf, data_dir: PathBuf) -> Reply<u64> {
+    reply(dstorage_cache_target(&cache_dir, &game_dir, &data_dir).map(|entry| entry.map_or(0, |(_, bytes)| bytes)))
+}
+
+#[tauri::command]
+fn free_dstorage_cache(
+    state: State<'_, Launcher>,
+    cache_dir: PathBuf,
+    game_dir: PathBuf,
+    data_dir: PathBuf,
+) -> Reply<u64> {
+    reply(free_dstorage_cache_in(state.runner.busy(), &cache_dir, &game_dir, &data_dir))
+}
+
+#[cfg(test)]
+mod dstorage_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn frees_only_data_and_index_and_leaves_saves_and_other_files_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let ds = cache.join("dstorage");
+        let shaders = cache.join("shaders");
+        let data = temp.path().join("data");
+        let saves = data.join("saves");
+        let game = temp.path().join("game");
+        for dir in [&ds, &shaders, &saves, &game] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(ds.join("data.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(ds.join("index.bin"), vec![2u8; 512]).unwrap();
+        fs::write(ds.join("keep.txt"), b"keep").unwrap();
+        fs::write(shaders.join("entry.dxil"), b"shader").unwrap();
+        fs::write(saves.join("slot0.sav"), b"save").unwrap();
+        fs::write(game.join("game_scarlett_master.exe"), b"exe").unwrap();
+
+        let freed = free_dstorage_cache_in(false, &cache, &game, &data).unwrap();
+        assert_eq!(freed, 4096 + 512);
+        assert!(!ds.join("data.bin").exists());
+        assert!(!ds.join("index.bin").exists());
+        assert!(ds.join("keep.txt").is_file());
+        assert!(shaders.join("entry.dxil").is_file());
+        assert!(saves.join("slot0.sav").is_file());
+        assert!(game.join("game_scarlett_master.exe").is_file());
+    }
+
+    #[test]
+    fn handles_missing_files_busy_state_and_overlapping_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let data = temp.path().join("data");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&game).unwrap();
+
+        // Missing dstorage folder returns 0 without creating it.
+        assert_eq!(free_dstorage_cache_in(false, &cache, &game, &data).unwrap(), 0);
+        assert!(!cache.join("dstorage").exists());
+
+        // Only index.bin present.
+        let ds = cache.join("dstorage");
+        fs::create_dir_all(&ds).unwrap();
+        fs::write(ds.join("index.bin"), vec![3u8; 128]).unwrap();
+        assert!(free_dstorage_cache_in(true, &cache, &game, &data).is_err());
+        assert!(ds.join("index.bin").is_file());
+        assert_eq!(free_dstorage_cache_in(false, &cache, &game, &data).unwrap(), 128);
+        assert_eq!(free_dstorage_cache_in(false, &cache, &game, &data).unwrap(), 0);
+
+        // Cache overlapping data or game is refused.
+        let nested_saves = cache.join("saves");
+        fs::create_dir_all(&nested_saves).unwrap();
+        fs::write(ds.join("data.bin"), b"keep").unwrap();
+        assert!(free_dstorage_cache_in(false, &cache, &game, &nested_saves).is_err());
+        assert!(free_dstorage_cache_in(false, &cache, &cache, &data).is_err());
+        assert!(ds.join("data.bin").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_linked_dstorage_directory_junction() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let target = temp.path().join("external");
+        let data = temp.path().join("data");
+        let game = temp.path().join("game");
+        for dir in [&cache, &target, &data, &game] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(target.join("data.bin"), b"keep").unwrap();
+        let link = cache.join("dstorage");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+        assert!(free_dstorage_cache_in(false, &cache, &game, &data).is_err());
+        assert!(target.join("data.bin").is_file());
+    }
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -881,6 +1105,8 @@ fn main() {
             install_update,
             open_logs,
             open_cache,
+            dstorage_cache_bytes,
+            free_dstorage_cache,
             list_mods,
             check_mods_dir,
             toggle_mod,

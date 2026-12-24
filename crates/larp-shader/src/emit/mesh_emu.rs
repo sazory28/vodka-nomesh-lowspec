@@ -112,6 +112,8 @@ pub(super) enum OutputSource {
     Vertex { dword_offset: u32, avail_cols: u8 },
     Prim { dword_offset: u32, avail_cols: u8 },
     Zero,
+    /// The clip distance [`with_position_guard`] adds.
+    Guard,
     Weights,
     Corner { k: u32, dword_offset: u32, avail_cols: u8 },
 }
@@ -570,6 +572,30 @@ pub(super) fn vertex_plan(emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<Vec<U
     if plan.iter().any(|o| matches!(o.src, OutputSource::Corner { .. })) {
         return Err(ShaderError::Unsupported { offset: 0, what: "mesh vertex mode: another corner's attribute" });
     }
+    Ok(plan)
+}
+
+/// `plan` with a clip distance of its own, below zero at a vertex whose position is not finite:
+/// one such corner then removes its whole triangle, as the unpack program's check does. From a
+/// vertex alone the other corners are out of reach, and moving the bad one stretches the triangle.
+pub(super) fn with_position_guard(mut plan: Vec<UnpackOutput>) -> Result<Vec<UnpackOutput>, ShaderError> {
+    if !mesh_position_guard_enabled() {
+        return Ok(plan);
+    }
+    let row = plan.iter().filter_map(|o| o.sig.row).map(|r| r + 1).max().unwrap_or(0);
+    // The card has eight clip and cull distances in two registers.
+    let own: Vec<&SigElement> = plan.iter().map(|o| &o.sig).filter(|s| matches!(s.kind, 6 | 7)).collect();
+    let index = own.iter().filter(|s| s.kind == 6).map(|s| s.index + 1).max().unwrap_or(0);
+    if row > 31 || own.len() > 1 || own.iter().map(|s| s.cols).sum::<u8>() > 4 {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh vertex mode, indexed: no room for the position guard" });
+    }
+    plan.push(UnpackOutput {
+        sig: SigElement {
+            name: "SV_ClipDistance".into(), index, kind: 6, comp: 9, interp: 2,
+            row: Some(row), col: 0, cols: 1, usage: 1, half: false,
+        },
+        src: OutputSource::Guard,
+    });
     Ok(plan)
 }
 

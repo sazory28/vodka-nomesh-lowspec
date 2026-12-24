@@ -2936,7 +2936,9 @@ impl Shadow {
         // maps, written in place at first use and closes ([`objdirect`]); else, or where it
         // cannot be made, as before.
         let direct = if crate::bufobj::direct_wanted() {
-            host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true).filter(|(_, map)| !map.is_null())
+            crate::copyheaps::mapped(size).or_else(|| {
+                host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true).filter(|(_, map)| !map.is_null())
+            })
         } else {
             None
         };

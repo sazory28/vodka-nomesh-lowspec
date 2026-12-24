@@ -53,13 +53,18 @@ impl Cutter {
     /// The offset of a copy of `size` bytes in the heap, from where the
     /// last copy ended; `None` where it does not fit (a new heap is due).
     fn cut(&mut self, size: u64) -> Option<u64> {
+        self.cut_in(size, SLAB, MOST)
+    }
+
+    /// [`Cutter::cut`] in a heap of `slab` bytes of copies of up to `most`.
+    fn cut_in(&mut self, size: u64, slab: u64, most: u64) -> Option<u64> {
         // Bounded before rounding: a size near `u64::MAX` would overflow.
-        if size > MOST {
+        if size > most {
             return None;
         }
         let size = size.max(1).next_multiple_of(STEP);
         let at = self.used;
-        if at + size > SLAB {
+        if at + size > slab {
             return None;
         }
         self.used = at + size;
@@ -132,6 +137,80 @@ pub(crate) fn buffer(size: u64, make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID
     placed
 }
 
+/// The heap of card memory the CPU maps being filled ([`mapped`]).
+static FILLING_MAPPED: Mutex<Option<Filling>> = Mutex::new(None);
+
+/// The bytes of a heap of [`mapped`]'s, 0 to make those copies committed:
+/// `VODKA_RX_PACK_DIRECT_KB` (0, or a power of two from 256 to 4096).
+fn mapped_slab_from(raw: Option<&str>) -> u64 {
+    match raw.map(|v| v.trim().parse::<u64>()) {
+        Some(Ok(0)) => 0,
+        Some(Ok(kb)) if (256..=4096).contains(&kb) && kb.is_power_of_two() => kb << 10,
+        _ => 1 << 20,
+    }
+}
+
+fn mapped_slab() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let bytes = mapped_slab_from(std::env::var("VODKA_RX_PACK_DIRECT_KB").ok().as_deref());
+        tracing::info!(kb = bytes >> 10, "host copies: buffer objects' copies the CPU maps packed (VODKA_RX_PACK_DIRECT_KB)");
+        bytes
+    })
+}
+
+/// The largest copy packed in a mapped heap of `slab` bytes.
+fn mapped_most(slab: u64) -> u64 {
+    (slab - STEP).min(256 << 10)
+}
+
+/// [`buffer`] in card memory the CPU maps (`LARP_OBJECT_DIRECT=1`): the
+/// buffer of a copy of `size` bytes and where it is mapped. The world's
+/// entry makes about 2,600 of these in one call, 0.4 ms each when each is
+/// committed; placed in a heap made already one takes microseconds. As
+/// there, a place is used once, in a heap made zeroed, and each copy holds
+/// its heap.
+pub(crate) fn mapped(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    if !crate::cardmem::pack_copies() {
+        return None;
+    }
+    let slab = mapped_slab();
+    if slab == 0 || size > mapped_most(slab) {
+        return None;
+    }
+    let host = crate::host::host()?;
+    let (heap, offset) = {
+        let mut filling = FILLING_MAPPED.lock().unwrap_or_else(|e| e.into_inner());
+        let cut = filling.as_mut().and_then(|f| Some((f.heap.clone(), f.cutter.cut_in(size, slab, mapped_most(slab))?)));
+        match cut {
+            Some(place) => place,
+            None => {
+                let heap = host.mapped_buffer_heap(Pool::Copies, slab)?;
+                crate::host::name(&heap, || "small host copies the CPU maps, a heap of them".to_owned());
+                HEAPS.fetch_add(1, Relaxed);
+                let mut cutter = Cutter::default();
+                let offset = cutter.cut_in(size, slab, mapped_most(slab))?;
+                *filling = Some(Filling { heap: heap.clone(), cutter });
+                (heap, offset)
+            }
+        }
+    };
+    let placed = host.uav_buffer_from(&heap, offset, size).filter(|buffer| hold(buffer, &heap)).and_then(|buffer| {
+        let mut data = std::ptr::null_mut();
+        // SAFETY: a live buffer in a heap the CPU maps, mapped whole.
+        unsafe { buffer.Map(0, None, Some(&mut data)) }.ok()?;
+        (!data.is_null()).then(|| (buffer, data.cast::<u8>()))
+    });
+    match &placed {
+        Some((buffer, _)) => {
+            crate::host::note_buffer("mapped in the card's memory", buffer, size);
+            PLACED.fetch_add(1, Relaxed)
+        }
+        None => REFUSED.fetch_add(1, Relaxed),
+    };
+    placed
+}
+
 /// Copies placed, heaps made and places refused, since the start (for the
 /// copies' lines).
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -161,9 +240,28 @@ fn hold(buffer: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cutter, MOST, SLAB, packed};
+    use super::{Cutter, MOST, SLAB, mapped_most, mapped_slab_from, packed};
 
     const K64: u64 = 64 << 10;
+
+    #[test]
+    fn mapped_heaps_hold_sixteen_small_copies_and_take_only_safe_sizes() {
+        assert_eq!(mapped_slab_from(None), 1 << 20);
+        assert_eq!(mapped_slab_from(Some("0")), 0);
+        assert_eq!(mapped_slab_from(Some("256")), 256 << 10);
+        for bad in ["", "x", "100", "300", "8192", "-1"] {
+            assert_eq!(mapped_slab_from(Some(bad)), 1 << 20, "{bad}");
+        }
+        assert_eq!(mapped_most(256 << 10), MOST);
+        let (slab, most) = (1 << 20, mapped_most(1 << 20));
+        let mut c = Cutter::default();
+        for i in 0..16 {
+            assert_eq!(c.cut_in(K64, slab, most), Some(i * K64));
+        }
+        assert_eq!(c.cut_in(1, slab, most), None);
+        assert_eq!(Cutter::default().cut_in(most + 1, slab, most), None);
+        assert_eq!(Cutter::default().cut_in(u64::MAX, slab, most), None);
+    }
 
     #[test]
     fn four_copies_of_64_kib_fill_a_heap_and_a_fifth_needs_another() {

@@ -1,4 +1,4 @@
-# VODKA NoMesh LowSpec `v1.6.0`
+# VODKA NoMesh LowSpec `v1.7.0`
 
 **Edición optimizada de VODKA NoMesh para tarjetas de 4–8 GB y tarjetas sin Mesh Shaders (AMD Radeon RX, NVIDIA GeForce GTX/RTX, Intel Arc y APUs)**
 *Optimized VODKA NoMesh edition for 4–8 GB GPUs and GPUs without hardware Mesh Shaders. [English below](#english).*
@@ -14,7 +14,7 @@ Están en la carpeta `data` de tu versión anterior. Abre el launcher nuevo y pu
 
 ## Empezar a jugar
 
-1. **Descarga** `vodka-nomesh-lowspec-v1.6.0-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** en una carpeta, por ejemplo `C:\VodkaLowSpec\`.
+1. **Descarga** `vodka-nomesh-lowspec-v1.7.0-win64.zip` desde [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) y extráelo **completo** en una carpeta, por ejemplo `C:\VodkaLowSpec\`.
 2. **Abre `vodka-launcher.exe`** y elige la carpeta del juego (donde está `game_scarlett_master.exe`). Los mejores ajustes para tu PC se eligen solos.
 3. **Pulsa `Preparar todo`.** Descarga los componentes que necesita tu tarjeta y prepara los shaders. Puede tardar varios minutos. Después, el launcher solo lo repite si una versión nueva lo necesita.
 4. **Pulsa `Jugar`.**
@@ -37,7 +37,20 @@ El indicador de memoria avisa si los ajustes que elegiste son demasiado para tu 
 
 ---
 
-## Novedades de `v1.6.0`
+## Novedades de `v1.7.0`
+
+- **Vía rápida de mallas en AMD Radeon RX 5000 (RDNA 1).** Se activa sola junto con sincronización gráfica más precisa y mejor uso de la memoria de geometría (`128` ranuras; `128 MiB` en 6 GB y `256 MiB` en 8 GB+). En la RX 5600 XT sube de **31,3 a 33,7 FPS** en una escena tranquila y de **28,9 a 29,6 FPS** corriendo por la calle. Puedes desactivarla en **Ajustes → Avanzado** si notas algún problema visual.
+- **Dos shaders de luz de LumeGX-RDNA1** (`48e74d16cbfa45e3` y `1cd9bc634417a981`, junto con sus `tl_pbr*.hlsli`) para aligerar la iluminación diferida: se cargan en todas las tarjetas y solo están medidos en la RX 5600 XT.
+- **Entrada más rápida al mundo** en tarjetas AMD con poca memoria de video: la pausa baja de unos 2,4 a 1,4 segundos en la RX 5600 XT.
+- **Menos consumo de memoria de video en los volúmenes 3D compartidos:** solo en tarjetas AMD RX 5000 con 5,5 GiB o más y perfil distinto de Seguro (también se apaga si una tarjeta no probada falla).
+- **Cargas más ágiles** con lectores de refuerzo en prioridad baja (en procesadores de 12 hilos o menos y 12 GiB+ de RAM).
+- **Caché descomprimida de 8 GB desactivada de serie** y botón **`Liberar espacio`** en **Ajustes → Juego y rutas** para borrar la caché temporal anterior sin tocar partidas, ajustes, shaders ni el juego.
+- **Preparación de mallas rápidas guardadas** al ejecutar `Preparar shaders`.
+- **Correcciones:** sombras de lámparas y focos restauradas, descarte limpio de triángulos con vértices inválidos, carrera rara de memoria de video corregida y aviso del clima dinámico en los 13 idiomas.
+
+> **Esta versión prepara los shaders otra vez, una sola vez**, al pasar desde `v1.6.0`. El launcher empieza solo si conservas tu carpeta. Déjalo terminar antes de jugar.
+
+### Novedades de `v1.6.0`
 
 - **Luz más estable, sin trazado de rayos.** En interiores ya no cambia de color y brillo al girar la cámara. En exteriores, las sombras no se oscurecen al dejar de ver el cielo.
 - **Titileo de la imagen con FSR: corregido.**
@@ -110,7 +123,7 @@ Extrae el ZIP, abre el launcher y pulsa **`Traer mis partidas`**. No borres la c
 ## Comprobar la descarga
 
 ```powershell
-Get-FileHash vodka-nomesh-lowspec-v1.6.0-win64.zip -Algorithm SHA256
+Get-FileHash vodka-nomesh-lowspec-v1.7.0-win64.zip -Algorithm SHA256
 ```
 
 Compara el resultado con el `SHA256SUMS.txt` publicado en la página del lanzamiento.
@@ -125,7 +138,7 @@ They are still in the `data` folder of your previous version. Open the new launc
 
 ### Start playing
 
-1. Download `vodka-nomesh-lowspec-v1.6.0-win64.zip` from [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) and extract **all of it** to a folder.
+1. Download `vodka-nomesh-lowspec-v1.7.0-win64.zip` from [Releases](https://github.com/sazory28/vodka-nomesh-lowspec/releases) and extract **all of it** to a folder.
 2. Open `vodka-launcher.exe` and pick your game folder. The best settings for your PC are chosen automatically.
 3. Press **`Prepare everything`**. It downloads the components your card needs and prepares the shaders. It can take several minutes. After that, the launcher only repeats it if a new version needs it.
 4. Press **Play**.
@@ -134,7 +147,20 @@ They are still in the `data` folder of your previous version. Open the new launc
 
 If the game crashes or does not start, press **`Use safe settings`**.
 
-### What's new in `v1.6.0`
+### What's new in `v1.7.0`
+
+- **Fast mesh path on AMD Radeon RX 5000 (RDNA 1).** Enabled automatically alongside tighter GPU synchronization and better geometry memory sizing (`128` slots; `128 MiB` on 6 GB and `256 MiB` on 8 GB+). On the RX 5600 XT a quiet scene goes from **31.3 to 33.7 FPS** and running through the streets from **28.9 to 29.6 FPS**. Toggle it under **Settings → Advanced** if you see visual issues.
+- **Two LumeGX-RDNA1 lighting shaders** (`48e74d16cbfa45e3` and `1cd9bc634417a981`, with their `tl_pbr*.hlsli` includes) for lighter clustered deferred lighting: loaded on all graphics cards and only measured on the RX 5600 XT.
+- **Shorter pause when entering the world** on AMD cards with little video memory: about 2.4 to 1.4 seconds on the RX 5600 XT.
+- **Lower video memory usage on shared 3D volumes:** only on AMD RX 5000 cards with 5.5 GiB+ VRAM and a profile other than Safe (also turns off if an untested card fails).
+- **Faster loading bursts** with low-priority helper readers (on CPUs with 12 threads or fewer and 12 GiB+ RAM).
+- **8 GB decompressed disk cache off by default**, plus a **`Free space`** button under **Settings → Game & Paths** to remove the old temporary cache without touching saves, settings, shaders, or game files.
+- **Saved fast-mesh pipeline preparation** included when running **Prepare Shaders**.
+- **Fixes:** restored lamp and spotlight shadow faces, clean drop of triangles with invalid vertices, fixed rare VRAM upload race, and added the dynamic weather warning in all 13 languages.
+
+> **This version prepares the shaders again, just once**, when upgrading from `v1.6.0`. The launcher starts by itself if you keep your folder. Let it finish before playing.
+
+#### What's new in `v1.6.0`
 
 - **Steadier light, without ray tracing.** Indoors it no longer changes colour and brightness as you turn the camera. Outdoors, the shade no longer darkens when the sky leaves the view.
 - **Fixed image shimmering with FSR.**
@@ -163,7 +189,7 @@ Requisitos: Rust (`cargo`), MSVC Build Tools + Windows 10/11 SDK (`dxc.exe`), No
 
 ```powershell
 # 1. Compilar el motor vodka.exe (Fat LTO)
-$env:VODKA_BUILD_ID = "lowspec-1.6.0"
+$env:VODKA_BUILD_ID = "lowspec-1.7.0"
 $env:CARGO_PROFILE_RELEASE_LTO = "fat"
 cargo build --release -p larp
 
@@ -182,4 +208,4 @@ cargo build --release
 
 ## Licencia y créditos / License & Credits
 
-Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh / Legacy (`cgz12345`)**, **LARP**, **HelixSR (`lonewolf0622`)** y componentes de terceros.
+Distribuido bajo **GNU General Public License v3.0** ([LICENSE](LICENSE)). Consulta [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) para los créditos completos a **VODKA (`skuza`)**, **VODKA NoMesh / Legacy (`cgz12345`)**, **LARP**, **HelixSR (`lonewolf0622`)** **Larp-Navi (`kazin1898`)**, **LumeGX-RDNA1 (`gabztoo`, incluidos los dos shaders de luz `48e74d16cbfa45e3` y `1cd9bc634417a981`)**, **AURIX RX (`1Pinex`)** y componentes de terceros.

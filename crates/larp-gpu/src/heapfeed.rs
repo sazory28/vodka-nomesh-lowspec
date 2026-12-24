@@ -1119,6 +1119,9 @@ impl Feed {
                 model[from - start..to - start].copy_from_slice(&self.scratch[scratch_off..scratch_off + byte_len]);
             }
             let at = (from - start) as u64;
+            if self.direct != 0 && direct::buffered(coalesce_gap()) {
+                direct::queued(from - start, to - start);
+            }
             self.pending_min_at = self.pending_min_at.min(at);
             self.pending_max_end = self.pending_max_end.max(at + byte_len as u64);
             self.pending_small.push(SmallWrite {
@@ -1198,8 +1201,11 @@ impl Feed {
             return Ok(false);
         }
         // Buffered small writes hold older bytes: queue them first (marked
-        // pending, so `may` below holds the stripe if they overlap).
-        self.flush_pending(made)?;
+        // pending, so `may` below holds the stripe if they overlap). Marked
+        // already where they are buffered under `direct::buffered`.
+        if !direct::buffered(coalesce_gap()) {
+            self.flush_pending(made)?;
+        }
         if !direct::may(from - start, to - start) {
             return Ok(false);
         }
@@ -2303,7 +2309,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     // Whether this announcement is counted among those refused in part.
     let mut refused = false;
     // `LARP_HEAP_DIRECT`: ranges taken for writing in place, written once the lock is let go.
-    let mut in_place: Vec<(usize, *mut u8, usize)> = Vec::new();
+    // Room made here, not under the feed's lock.
+    let mut in_place: Vec<(usize, *mut u8, usize)> = if direct::in_use() { Vec::with_capacity(4) } else { Vec::new() };
     loop {
         let mut feed = feed();
         let held = std::time::Instant::now();
@@ -3514,10 +3521,20 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
     take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| guard.staging.taken(arena, number));
     let (generation, small_min, small_max) = take_all(number, &mut queued, &mut sc);
     direct::sent(queued.iter().map(|q| (q.at, q.len)), number);
+    // Left buffered for want of upload memory: their stripes still wait.
+    for w in &guard.pending_small {
+        direct::queued(w.at as usize, w.at as usize + w.len as usize);
+    }
     let heap_info = (!queued.is_empty() || !sc.writes.is_empty()).then(|| {
         let heap = guard.heap.as_ref().expect("queued copies have a fed heap");
         (heap.start, heap.shadow.buffer.clone())
     });
+    // A write in place decided before a newer overlapping one was queued may
+    // still be landing: its bytes must not arrive after the queued copy runs
+    // (the cut's own wait comes after the copies are handed over).
+    if heap_info.is_some() && direct::in_use() {
+        direct::settle();
+    }
     drop(guard);
     count(HELD_US, held.elapsed().as_micros() as u64);
     let Some((heap_start, buffer)) = heap_info else {

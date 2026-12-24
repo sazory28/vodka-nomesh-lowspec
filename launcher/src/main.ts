@@ -1,4 +1,4 @@
-import { recommend, supportsDlss, tune, memoryFit, type MemoryFit } from './recommend'
+import { isRdna1, recommend, supportsDlss, tune, memoryFit, type MemoryFit } from './recommend'
 import { runtimePlan, vendor } from './runtimePlan'
 import { updateFrameMetrics } from './frameMetrics'
 import { renderMods, type ModChange, type ModList } from './mods'
@@ -279,6 +279,9 @@ function isAmdGpu(): boolean {
 let shadersReady: boolean | null = null
 /** The cache is filled, but by a version whose shaders this one cannot use. */
 let shadersOutdated = false
+/** The cache matches this version, but fast-mesh pipelines were not prepared yet. */
+let shadersFastNeeded = false
+let shadersRequest = 0
 /** How far the game's complete preparation got, by the engine's own note; null until looked at. */
 let completeLoad: 'first' | 'partial' | 'ready' | 'driver' | 'update' | null = null
 /** Once per run of the launcher: canceling it is an answer. */
@@ -294,12 +297,17 @@ function neededRuntimes(): Package[] {
   return packages.filter(p => ids.has(p.id) && p.status !== 'Verified')
 }
 
-async function refreshShadersReady(): Promise<void> {
+async function refreshShadersReady(notifyFast = false): Promise<void> {
+  const req = ++shadersRequest
   const cacheDir = config.paths.cacheDir
-  const state = cacheDir ? await invoke<string>('shaders_state', { cacheDir }).catch(() => null) : null
-  if (cacheDir !== config.paths.cacheDir) return
+  const state = cacheDir ? await invoke<string>('shaders_state', { config }).catch(() => null) : null
+  if (req !== shadersRequest || cacheDir !== config.paths.cacheDir) return
   shadersReady = state === null ? null : state === 'ready'
   shadersOutdated = state === 'outdated'
+  shadersFastNeeded = state === 'outdated-fast'
+  if (notifyFast && shadersFastNeeded) {
+    setNotice(t('Fast mesh path needs shaders prepared again. Do it before you play.'))
+  }
   updateChrome()
 }
 
@@ -366,7 +374,7 @@ function renderGetReady(): string {
   return `
     <section class="get-ready" aria-label="${tx('Get ready to play')}">
       <div class="get-ready-head">
-        <div><strong>${tx('Get ready to play')}</strong><small>${tx(shadersOutdated ? 'This version needs to prepare the shaders again. Do it before you play.' : 'You only need to do this the first time.')}</small></div>
+        <div><strong>${tx('Get ready to play')}</strong><small>${tx(shadersOutdated ? 'This version needs to prepare the shaders again. Do it before you play.' : shadersFastNeeded ? 'Fast mesh path needs shaders prepared again. Do it before you play.' : 'You only need to do this the first time.')}</small></div>
         <button type="button" class="btn primary" id="get-ready" data-action="get-ready"${busy || isBusyProcess() || updateInstalling ? ' disabled' : ''}>
           ${icons.download}<span>${runtimeBusy ? tx('Installing…') : tx('Prepare everything')}</span>
         </button>
@@ -1564,6 +1572,7 @@ const LOWSPEC_BASE_LAUNCH: Partial<LaunchOptions> = {
   lowspecShadowMesh: 'extended',
   lowspecFramePacing: false,
   lowspecMeshProfile: 'auto',
+  lowspecFastMesh: true,
   streamBudget: 3000,
   cardBudget: null,
   keptMipsMb: null,
@@ -2355,7 +2364,8 @@ function renderPathSettingRow(key: keyof Paths): string {
           aria-describedby="path-state-${field.key}" aria-invalid="${status.invalid}"
           value="${esc(val)}" placeholder="${tx(field.help)}" title="${esc(val)}">
         ${clearBtn}
-        ${field.key === 'cacheDir' ? `<button type="button" class="btn sm" id="open-cache" data-action="open-cache">${tx('Open shader cache')}</button>` : ''}
+        ${field.key === 'cacheDir' ? `<button type="button" class="btn sm" id="open-cache" data-action="open-cache">${tx('Open shader cache')}</button>
+        <button type="button" class="btn sm" id="free-dstorage-cache" data-action="free-dstorage-cache" title="${tx('Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.')}">${tx('Free space')}</button>` : ''}
         <button type="button" class="btn sm" id="browse-${field.key}" data-pick="${field.key}">${icons.folder}<span>${tx('Browse')}</span></button>
       </div>
     </div>`
@@ -3135,7 +3145,8 @@ function drawSettingsTabContent(): void {
       })
       .join('')
 
-  const lowspecHtml = filterKeys(lowspecEngineFields, 'LowSpec Engine & VRAM', 'lowspec vram rebar mesh shadow ambient 6gb rx amd nvidia')
+  const visibleLowspecFields = lowspecEngineFields.filter(key => key !== 'lowspecFastMesh' || isRdna1(hardware))
+  const lowspecHtml = filterKeys(visibleLowspecFields, 'LowSpec Engine & VRAM', 'lowspec vram rebar mesh shadow ambient 6gb rx amd nvidia')
   const engineHtml = filterKeys(advancedEngineFields, 'Engine & Performance Tuning', 'engine performance tuning')
   const overridesHtml =
     filterKeys(advancedOverrideFields, 'Overrides & Entitlements', 'overrides entitlements mfg unlocker') +
@@ -4068,13 +4079,17 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
 
   try {
     const larpExe = config.paths.larpExe
+    const warnings: string[] = []
     for (const id of ids) {
       runtimeProgress = { id, message: t('Installing {0}…', id), bytes: 0, total: null }
       updateChrome()
       drawRuntimeProgress()
-      setPackages(await invoke<Package[]>('install_runtimes', { larpExe, id }))
+      const next = await invoke<Package[]>('install_runtimes', { larpExe, id })
+      setPackages(next)
+      warnings.push(...next.flatMap(pkg => pkg.licenseWarnings ?? []))
     }
-    setNotice(t('Runtime installation complete.'))
+    const base = t('Runtime installation complete.')
+    setNotice(warnings.length ? `${base} ${warnings.join(' ')}` : base)
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
@@ -4135,7 +4150,9 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
         ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
         : await invoke<Package[]>('install_runtimes', { larpExe, id: act })
     runtimesChecked = true
-    setNotice(act === 'import' ? t('Verified and imported runtime files.') : t('Runtime installation complete.'))
+    const warnings = packages.flatMap(pkg => pkg.licenseWarnings ?? [])
+    const base = act === 'import' ? t('Verified and imported runtime files.') : t('Runtime installation complete.')
+    setNotice(warnings.length ? `${base} ${warnings.join(' ')}` : base)
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
@@ -4193,6 +4210,10 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
   if (key === 'pipelineLoad') void refreshCompleteLoad()
+  if (key === 'lowspecFastMesh' || key === 'lowspecMeshProfile' || key === 'lowspecAmdFastFp') {
+    void refreshShadersReady(key === 'lowspecFastMesh' || key === 'lowspecMeshProfile')
+    void refreshCompleteLoad()
+  }
 }
 
 function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
@@ -4778,6 +4799,55 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       if (triggerBtn?.isConnected === false) return
       await invoke<void>('open_cache', { path: config.paths.cacheDir })
+      break
+    }
+    case 'free-dstorage-cache': {
+      if (updateInstalling || document.querySelector('dialog[open]')) return
+      if (isBusyProcess()) {
+        setNotice(t('Close the game before clearing the cache.'), true)
+        break
+      }
+      const { cacheDir, gameDir, dataDir } = config.paths
+      let bytes = 0
+      try {
+        bytes = await invoke<number>('dstorage_cache_bytes', { cacheDir, gameDir, dataDir })
+      } catch (error) {
+        setNotice(error, true)
+        break
+      }
+      if (bytes <= 0) {
+        setNotice(t('Nothing to free.'))
+        break
+      }
+      const formatGb = (n: number): string => (n / 1024 ** 3).toFixed(n >= 1024 ** 3 ? 1 : 2)
+      const dialog = document.createElement('dialog')
+      dialog.className = 'version-picker'
+      dialog.setAttribute('aria-labelledby', 'free-cache-title')
+      dialog.innerHTML = `
+        <h2 id="free-cache-title">${tx('Free space')}</h2>
+        <p>${tx('Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.', formatGb(bytes))}</p>
+        <div class="version-actions">
+          <button class="btn" type="button">${tx('Cancel')}</button>
+          <button class="btn primary" type="button" autofocus>${tx('Free space')}</button>
+        </div>`
+      const [cancel, confirm] = dialog.querySelectorAll('button')
+      dialog.onkeydown = event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+      }
+      cancel.onclick = () => dialog.close()
+      confirm.onclick = async event => {
+        if (!dialog.open || event.detail > 1) return
+        dialog.close()
+        try {
+          const freed = await invoke<number>('free_dstorage_cache', { cacheDir, gameDir, dataDir })
+          setNotice(freed > 0 ? t('Freed {0} GB.', formatGb(freed)) : t('Nothing to free.'))
+        } catch (error) {
+          setNotice(error, true)
+        }
+      }
+      dialog.onclose = () => dialog.remove()
+      app.append(dialog)
+      dialog.showModal()
       break
     }
     case 'open-logs':
@@ -5739,8 +5809,9 @@ async function main(): Promise<void> {
           const refined = refineFailureNotice(process)
           setNotice(refined.text, true, refined.actions)
         } else {
-          // The Play page has its own summary of a finished preparation.
-          setNotice(process.kind === 'shaders' && tab === 'Play' ? undefined : process.message, process.failed)
+          // The Play page has its own summary of a finished preparation, except fast-mesh warnings.
+          const hasFastMeshWarning = process.kind === 'shaders' && /fast-mesh/i.test(process.message)
+          setNotice(process.kind === 'shaders' && tab === 'Play' && !hasFastMeshWarning ? undefined : process.message, process.failed)
         }
         if (process.kind === 'play') {
           void refreshCompleteLoad()

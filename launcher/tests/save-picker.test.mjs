@@ -203,7 +203,7 @@ test('one button installs what is needed and then prepares the shaders, once', a
   const host = {}
   const pkg = (id, status) => ({ id, title: id, status })
   const state = {
-    ready: true, runtimesChecked: true, hardwarePending: false, shadersReady: false, shadersOutdated: false, process: undefined, hardware: {},
+    ready: true, runtimesChecked: true, hardwarePending: false, shadersReady: false, shadersOutdated: false, shadersFastNeeded: false, process: undefined, hardware: {},
     packages: [pkg('agility', 'Missing'), pkg('fsr', 'Verified'), pkg('helixsr', 'Missing')],
     gettingReady: false, runtimeBusy: false, updateInstalling: false, isBusyProcess: () => false, getReadyHtml: new WeakMap(),
     selectedRuntimes: () => ({ pending: state.packages.filter(p => p.id === 'agility' && p.status !== 'Verified') }),
@@ -235,8 +235,12 @@ test('one button installs what is needed and then prepares the shaders, once', a
   state.shadersOutdated = true
   state.updateGetReady()
   assert.match(host.html, /This version needs to prepare the shaders again/)
-  state.shadersReady = true
   state.shadersOutdated = false
+  state.shadersFastNeeded = true
+  state.updateGetReady()
+  assert.match(host.html, /Fast mesh path needs shaders prepared again/)
+  state.shadersReady = true
+  state.shadersFastNeeded = false
   state.updateGetReady()
   assert.equal(host.html, '')
 })
@@ -265,7 +269,7 @@ test('after an update the shaders are prepared by themselves, once and only when
   assert.equal(calls[0], 'shaders')
   assert.match(calls[1], /started by itself/)
   for (const change of [
-    { shadersOutdated: false }, { ready: false }, { runtimesChecked: false }, { hardwarePending: true },
+    { shadersOutdated: false }, { shadersOutdated: false, shadersFastNeeded: true }, { ready: false }, { runtimesChecked: false }, { hardwarePending: true },
     { runtimeBusy: true }, { updateInstalling: true }, { isBusyProcess: () => true }, { neededRuntimes: () => [{}] },
   ]) assert.deepEqual(await run(change), [], JSON.stringify(change))
 })

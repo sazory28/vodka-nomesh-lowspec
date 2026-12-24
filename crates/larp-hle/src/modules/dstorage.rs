@@ -625,15 +625,33 @@ fn scheduler() -> Option<&'static Scheduler> {
                 },
                 |n| n.clamp(1, 64),
             );
-        let started = (0..workers)
-            .filter(|i| {
+        // Start steady readers first so we know if any survived before launching
+        // burst readers. If zero steady readers started, burst readers serve
+        // normal reads too instead of leaving the queue permanently stalled.
+        let extra = burst_workers();
+        let steady_started = (0..workers)
+            .filter(|&i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || work(scheduler, i))
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, requested = workers, "dstorage: workers");
+        let steady_threshold = effective_steady(workers, steady_started, extra);
+        STEADY.store(steady_threshold, Ordering::Release);
+        if steady_started == 0 && extra != 0 {
+            tracing::warn!(requested = workers, burst = extra, "dstorage: no steady readers started; burst readers will serve normal reads");
+        }
+        let burst_started = (workers..workers + extra)
+            .filter(|&i| {
+                std::thread::Builder::new()
+                    .name(format!("dstorage {i}"))
+                    .spawn(move || work(scheduler, i))
+                    .is_ok()
+            })
+            .count();
+        let started = steady_started + burst_started;
+        tracing::info!(workers = started, requested = workers, burst = burst_started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
@@ -679,8 +697,31 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
+/// The workers that always take reads; the ones past them only in a burst.
+static STEADY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+fn effective_steady(workers: usize, steady_started: usize, extra: usize) -> usize {
+    if extra == 0 || steady_started == 0 { usize::MAX } else { workers }
+}
+
+/// `VODKA_RX_DSTORAGE_BURST=<n>`: `n` workers more, for bursts alone (after
+/// AURIX RX's `LARP_DSTORAGE_STEADY`, GPL-3.0; here they sleep without a
+/// timer, since every Submit wakes all). Unset: none.
+fn burst_workers() -> usize {
+    std::env::var("VODKA_RX_DSTORAGE_BURST").ok().and_then(|v| v.trim().parse::<usize>().ok()).map_or(0, |n| n.min(16))
+}
+
+/// Whether `waiting` reads are a burst. The title asks for some 104 small
+/// pieces in one Submit all the time, standing still too: those are the
+/// steady workers' own (2 to 3 ms for all of them), so a burst is more.
+/// `VODKA_RX_DSTORAGE_BURST_AT=<reads>` sets it (128).
+fn is_burst(waiting: usize) -> bool {
+    static AT: OnceLock<usize> = OnceLock::new();
+    waiting > *AT.get_or_init(|| std::env::var("VODKA_RX_DSTORAGE_BURST_AT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(128))
+}
+
 /// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler) {
+fn work(scheduler: &'static Scheduler, index: usize) {
     crate::modules::placement::bind_background_ecores(true);
     #[cfg(windows)]
     // SAFETY: pseudo-handle is valid for the current thread; keep decompression at NORMAL
@@ -689,12 +730,23 @@ fn work(scheduler: &'static Scheduler) {
     unsafe {
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
+            // The burst workers may give way to the game: the steady ones
+            // go on (`VODKA_RX_DSTORAGE_BURST_LOW=1`).
+            if index >= STEADY.load(Ordering::Relaxed) && std::env::var("VODKA_RX_DSTORAGE_BURST_LOW").is_ok_and(|v| v.trim() == "1") {
+                windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL
+            } else {
+                windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL
+            },
         );
     }
     let mut lanes = scheduler.lock();
     loop {
-        let Some(mut job) = lanes.start() else {
+        let steady = STEADY.load(Ordering::Relaxed);
+        // Reads come with a Submit alone, which wakes every worker: one that
+        // finds no burst here misses none.
+        let depth = if index >= steady { lanes.waiting() } else { 0 };
+        let next = if index >= steady && !is_burst(depth) { None } else { lanes.start() };
+        let Some(mut job) = next else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -729,6 +781,11 @@ fn work(scheduler: &'static Scheduler) {
 }
 
 impl Lanes {
+    /// Reads waiting for a worker.
+    fn waiting(&self) -> usize {
+        self.lanes.values().map(|l| l.reads.len()).sum()
+    }
+
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
     /// has room for it (or nothing else holds any). If the winning lane's
@@ -1814,6 +1871,19 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    #[test]
+    fn the_burst_workers_leave_the_usual_submit_to_the_steady_ones() {
+        assert!(!super::is_burst(0) && !super::is_burst(104) && super::is_burst(200));
+    }
+
+    #[test]
+    fn burst_workers_handle_normal_reads_when_no_steady_worker_starts() {
+        assert_eq!(super::effective_steady(2, 0, 4), usize::MAX);
+        assert_eq!(super::effective_steady(2, 2, 4), 2);
+        assert_eq!(super::effective_steady(2, 1, 4), 2);
+        assert_eq!(super::effective_steady(2, 2, 0), usize::MAX);
+    }
+
     use super::*;
 
     /// A mip buffer's destination is written whole: what the request does

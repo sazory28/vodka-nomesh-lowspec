@@ -1,5 +1,5 @@
 ========================================================================
-  VODKA NOMESH LOWSPEC v1.6.0
+  VODKA NOMESH LOWSPEC v1.7.0
   Edicion optimizada para tarjetas de 4-8 GB y sin Mesh Shaders
   https://github.com/sazory28/vodka-nomesh-lowspec
   (English instructions below / Instrucciones en ingles mas abajo)
@@ -58,8 +58,33 @@ Si prefieres una carpeta nueva, extrae ahi el ZIP y pulsa "Traer mis
 partidas" en el launcher. No borres la antigua hasta ver tus partidas.
 
 
-NOVEDADES DE v1.6.0
+NOVEDADES DE v1.7.0
 -------------------
+- Via rapida de mallas en tarjetas AMD Radeon RX 5000 (RDNA 1), activada
+  sola junto con mejor sincronizacion y mas ranuras de geometria (128).
+  En la RX 5600 XT: 31,3 a 33,7 FPS en calma y 28,9 a 29,6 corriendo.
+  Se puede desactivar en Ajustes -> Avanzado si ves fallos visuales.
+- Dos shaders de luz de LumeGX-RDNA1 (48e74d16cbfa45e3 y 1cd9bc634417a981,
+  con sus tl_pbr*.hlsli) para aligerar la iluminacion diferida: se cargan
+  en todas las tarjetas y solo estan medidos en la RX 5600 XT.
+- Entrada mas rapida al mundo en AMD con poca memoria de video: la pausa
+  baja de unos 2,4 a 1,4 segundos en la RX 5600 XT.
+- Menos uso de memoria de video en volumenes 3D compartidos: solo en
+  AMD RX 5000 con 5,5 GiB o mas y perfil distinto de Seguro (tambien se
+  apaga si una tarjeta no probada falla).
+- Cargas mas agiles con lectores de refuerzo en prioridad baja (12 hilos o
+  menos y 12 GiB+ de RAM).
+- Cache descomprimida de 8 GB desactivada de serie y boton "Liberar espacio"
+  en Ajustes -> Juego y rutas (no toca partidas, ajustes, shaders ni juego).
+- Preparacion de mallas rapidas guardadas dentro de "Preparar shaders".
+- Corregido: sombras de lamparas y focos, descarte limpio de triangulos con
+  vertices invalidos, carrera rara de memoria de video y aviso del clima
+  dinamico en los 13 idiomas.
+- Al venir de v1.6.0, los shaders se preparan otra vez UNA SOLA VEZ.
+
+
+NOVEDADES DE v1.6.0 (ANTERIOR)
+------------------------------
 - Luz mas estable en interiores y exteriores, sin trazado de rayos.
 - Corregido el titileo con FSR.
 - Corregidas las rayas en las ventanas en graficas AMD (comprobado en
@@ -82,7 +107,7 @@ Mejora de geometria segun tu tarjeta:
 COMPROBAR LA DESCARGA
 ---------------------
 En PowerShell, en la carpeta donde descargaste el ZIP:
-  Get-FileHash vodka-nomesh-lowspec-v1.6.0-win64.zip -Algorithm SHA256
+  Get-FileHash vodka-nomesh-lowspec-v1.7.0-win64.zip -Algorithm SHA256
 Compara el resultado con SHA256SUMS.txt de la pagina del lanzamiento.
 
 Si Windows SmartScreen muestra un aviso, es normal en programas de codigo
@@ -96,7 +121,7 @@ GNU General Public License v3.0 (ver LICENSE y THIRD-PARTY-NOTICES.md).
 
 
 ========================================================================
-  ENGLISH - VODKA NOMESH LOWSPEC v1.6.0
+  ENGLISH - VODKA NOMESH LOWSPEC v1.7.0
 ========================================================================
 
 YOUR SAVES ARE NOT DELETED WHEN YOU CHANGE VERSIONS.
@@ -153,8 +178,31 @@ If you prefer a new folder, extract the ZIP there and press "Bring my
 saves" in the launcher. Do not delete the old one until you see them.
 
 
-WHAT IS NEW IN v1.6.0
+WHAT IS NEW IN v1.7.0
 ---------------------
+- Fast mesh path on AMD Radeon RX 5000 (RDNA 1), enabled automatically with
+  tighter GPU synchronization and 128 geometry slots. On the RX 5600 XT:
+  31.3 to 33.7 FPS standing, 28.9 to 29.6 running. Turn it off under
+  Settings -> Advanced if you see visual issues.
+- Two LumeGX-RDNA1 lighting shaders (48e74d16cbfa45e3 and 1cd9bc634417a981,
+  with their tl_pbr*.hlsli includes) for lighter clustered deferred lighting:
+  loaded on all graphics cards and only measured on the RX 5600 XT.
+- Lower video memory usage on shared 3D volumes: only on AMD RX 5000 with
+  5.5 GiB+ VRAM and a profile other than Safe (also turns off if an
+  untested card fails).
+- Faster loading bursts with low-priority helper readers (12 threads or
+  fewer and 12 GiB+ RAM).
+- 8 GB decompressed cache off by default and a "Free space" button under
+  Settings -> Game & Paths (never touches saves, settings, shaders or game).
+- Saved fast-mesh preparation included inside "Prepare Shaders".
+- Fixed: lamp and spotlight shadows, clean drop of triangles with invalid
+  vertices, rare VRAM upload race, and dynamic weather warning in all 13
+  languages.
+- Upgrading from v1.6.0 prepares the shaders again JUST ONCE.
+
+
+WHAT IS NEW IN v1.6.0 (PREVIOUS)
+--------------------------------
 - Steadier light indoors and outdoors, without ray tracing.
 - Fixed shimmering with FSR.
 - Fixed striped windows on AMD cards (checked on an RX 5600 XT).
@@ -176,7 +224,7 @@ Geometry improvement by card:
 CHECK THE DOWNLOAD
 ------------------
 In PowerShell, in the folder where you downloaded the ZIP:
-  Get-FileHash vodka-nomesh-lowspec-v1.6.0-win64.zip -Algorithm SHA256
+  Get-FileHash vodka-nomesh-lowspec-v1.7.0-win64.zip -Algorithm SHA256
 Compare the result with SHA256SUMS.txt on the release page.
 
 A Windows SmartScreen warning is normal for open-source programs without a

@@ -1,5 +1,26 @@
 # Changelog
 
+## LowSpec 1.7.0 - Fast mesh path on RX 5000, LumeGX lighting shaders, faster loading bursts & disk cleanup
+
+> **Shader cache impact**: the shader translator changed (`crates/larp-shader`), so shaders are prepared again **once**. The launcher starts this automatically when upgrading from `v1.6.0` with an existing shader cache.
+
+### Engine
+- **Fast mesh path on AMD Radeon RX 5000 (RDNA 1) (`LARP_MESH_FAST=1`, `mesh_emu.rs`, `larp-shader`)**: turns on automatically on RX 5000 cards with 5.5 GiB+ VRAM (non-Safe profile), alongside tighter GPU synchronization (`LARP_MESH_EMU_SYNC=precise`), `128` geometry slots, and exact shared-pool sizing (`128 MiB` on 6 GB, `256 MiB` on 8 GB+). On an RX 5600 XT a quiet scene goes from **31.3 to 33.7 FPS** and running through the streets from **28.9 to 29.6 FPS**.
+- **Shorter pause when entering the world (`copyheaps.rs`)**: on AMD cards with a budget under 10 GB, buffer copies the CPU writes directly in video memory share 1 MiB heaps instead of one allocation each (`VODKA_RX_PACK_DIRECT_KB`, `0` turns it off). On an RX 5600 XT the pause goes from about 2.4 s to 1.4 s.
+- **LumeGX-RDNA1 clustered deferred lighting shaders (`48e74d16cbfa45e3`, `1cd9bc634417a981` + `tl_pbr*.hlsli` and `heap-2097152/` variants)**: loaded on all graphics cards to reduce register pressure in the standard PBR deferred lighting loops; only measured on the RX 5600 XT.
+- **Lower video memory usage on RX 5000 (`VODKA_RX_ALIAS_TILE_SIZE`)**: shared 3D volumes reserve only the space they actually use. Active only on AMD RX 5000 cards with 5.5 GiB+ VRAM and a profile other than Safe; also turns off if an untested card fails.
+- **Faster loading bursts**: up to 4 low-priority helper readers wake up only during heavy read bursts (`VODKA_RX_DSTORAGE_BURST=4`, `_AT=128`, `_LOW=1`, requiring 12 GiB+ RAM) and take over normal reads if no steady reader starts.
+- **Disk usage**: the 8 GB decompressed disk cache (`LARP_DSTORAGE_STORE_ZLIB=0`) is off by default.
+- **Phase-2 fast-mesh shader preparation**: `prepare-shaders` also warms saved fast-mesh pipelines when `LARP_MESH_FAST=1` (capped at 8 workers on AMD, journal-guarded per combination).
+- **Fixes**: lamp/spotlight shadow faces are no longer skipped by distant sun-cascade culling; invalid vertices discard the full triangle instead of stretching across the screen; pending direct VRAM writes settle before newer queued copies update the same range.
+
+### Launcher
+- **Fast mesh path toggle** under **Settings → Advanced → LowSpec Engine & VRAM** (visible only on AMD RX 5000, on by default). Switching it from off to on immediately updates the shader preparation notice; switching it off keeps existing shaders ready.
+- **Free space button** under **Settings → Game & Paths** to remove the temporary 8 GB `dstorage` cache (`data.bin` / `index.bin`) without touching saves, settings, shaders, or game files.
+- **Dynamic weather warning** added in all 13 launcher languages reminding players to turn it off before the hurricane mission.
+- **AMD driver compiler fault avoided**: one pixel shader crashed `amdxc64.dll` when built for the fast mesh path. It now always uses the normal path, and any other compiler fault there falls back to the normal path instead of closing the program.
+- **Preparation reporting**: fast-mesh failures or unsaved writes are reported to the player without blocking Play. Complete-load tracking now includes `lowspecFastMesh` and `lowspecAmdFastFp`.
+
 ## LowSpec 1.6.0 - Steadier light, FSR shimmer and striped window fixes, new F9/F10 panels & updates from the launcher
 
 > **Shader cache impact**: the shader translator changed (`crates/larp-shader`), so shaders are prepared again **once**. The launcher starts it by itself after the update.

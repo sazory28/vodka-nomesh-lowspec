@@ -151,6 +151,8 @@ pub struct Resources {
     /// ([`Tracer::lane_copies`]): they read one address, so their dwords
     /// stand in for each other.
     pub lane_copied: Vec<Site>,
+    /// The first-lane reads of such copies. From Larp-Navi (GPL-3.0-or-later, faf0c6e5).
+    pub lane_copied_reads: Vec<Value>,
     pub waterfall: Waterfall,
     /// Every `image_bvh_intersect_ray` and `image_bvh64_intersect_ray`: where
     /// its nodes are.
@@ -240,6 +242,7 @@ pub fn track(
                 if let Some(reads) = t.first_lane_words(inst, op) {
                     if !t.kept_per_lane(inst, op) {
                         first_lane.extend(reads);
+                    } else if { out.lane_copied_reads.extend(reads.iter().copied()); false } {
                     } else if role == Role::Sampler && reads.len() == 4 {
                         // The sampler handle comes from the already resolved load,
                         // but its four machine dwords may still steer a waterfall.
@@ -381,6 +384,8 @@ pub fn track(
     out.lane_copied = t.lane_copied.take();
     out.lane_copied.sort_unstable();
     out.lane_copied.dedup();
+    out.lane_copied_reads.sort_unstable();
+    out.lane_copied_reads.dedup();
     out.root_indexed_views = out
         .descriptors
         .iter()

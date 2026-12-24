@@ -128,6 +128,8 @@ pub struct LaunchOptions {
     /// How emulated mesh draws are batched: `auto` (grouped on tested cards only),
     /// `grouped` or `safe` (the v1.4.1 way).
     pub lowspec_mesh_profile: String,
+    /// RDNA 1 fast mesh path (`LARP_MESH_FAST=1`); default on for RX 5000 >= 5.5 GiB.
+    pub lowspec_fast_mesh: bool,
     pub lowspec_mesh_slots: u8,
     pub lowspec_stream_large_pct: u8,
     pub lowspec_copy_cap_pct: u8,
@@ -183,6 +185,7 @@ impl Default for LaunchOptions {
             lowspec_shadow_mesh: "extended".into(),
             lowspec_ambient_profile: "balanced".into(),
             lowspec_mesh_profile: "auto".into(),
+            lowspec_fast_mesh: true,
             lowspec_mesh_slots: 16,
             lowspec_stream_large_pct: 62,
             lowspec_copy_cap_pct: 45,
@@ -986,5 +989,18 @@ mod tests {
         assert_eq!(loaded.theme.preset, "ember");
         assert!(loaded.theme.colors.is_empty());
         assert_eq!(Config::load(dir.path()).unwrap(), loaded);
+    }
+
+    #[test]
+    fn old_config_without_fast_mesh_keeps_default_true() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch":{"console":"series-s","lowspecMeshProfile":"auto"}}"#,
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert!(loaded.launch.lowspec_fast_mesh);
+        loaded.validate().unwrap();
     }
 }

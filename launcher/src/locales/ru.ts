@@ -1243,7 +1243,7 @@ export default {
   "Tree tessellation": "Тесселяция деревьев",
   "Trigger Strength": "Сопротивление курков",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "На видеокартах AMD или Intel попробуйте FSR в режиме «Качество» с генерацией кадров 2×.",
-  "Try this if the weather stops changing.": "Попробуйте включить, если погода перестала меняться.",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "Попробуйте включить, если погода перестала меняться. Может заблокировать миссию с ураганом: отключите перед её прохождением.",
   "Turn back on if you see blocky edges.": "Включите снова, если на контурах появятся «лесенки».",
   "Turn off": "Отключить",
   "Turn on": "Включить",
@@ -1512,5 +1512,17 @@ export default {
   "Installed version: v{0}": "Установленная версия: v{0}",
   "Could not check for updates. Check your connection and try again.": "Не удалось проверить обновления. Проверьте подключение и повторите попытку.",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "Обновление не установлено. Текущая версия, сохранения и настройки не изменились.",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec обновлена до версии v{0}. Ваши сохранения и настройки на месте."
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec обновлена до версии v{0}. Ваши сохранения и настройки на месте.",
+  "Fast mesh path": "Быстрый путь мешей",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "Выше FPS на видеокартах AMD RX 5000. Отключите, если объекты ломаются или пропадают.",
+  "Free space": "Освободить место",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "Очищает только временный кэш загрузки. Не трогает сохранения, настройки, шейдеры и игру.",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "Удалить временный кэш загрузки ({0} ГБ)? Сохранения, настройки и файлы игры останутся в сохранности.",
+  "Freed {0} GB.": "Освобождено {0} ГБ.",
+  "Close the game before clearing the cache.": "Закройте игру перед очисткой кэша.",
+  "Nothing to free.": "Нечего освобождать.",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "Быстрый путь сеток требует заново подготовить шейдеры. Сделайте это перед игрой.",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "Подготовка шейдеров завершена (ошибок быстрых сеток: {0}). Можно играть.",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "Подготовка шейдеров завершена (не сохранено быстрых сеток: {0}). Можно играть.",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "Подготовка шейдеров завершена (ошибок быстрых сеток: {0}, не сохранено: {1}). Можно играть."
 } satisfies Record<string, string>

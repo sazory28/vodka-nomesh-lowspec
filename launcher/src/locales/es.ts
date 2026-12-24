@@ -1011,7 +1011,7 @@ export default {
   "Tree tessellation": "Teselación de los árboles",
   "Trigger Strength": "Intensidad de los gatillos",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "En AMD o Intel, prueba FSR en Calidad con generación de fotogramas 2×.",
-  "Try this if the weather stops changing.": "Prueba esta opción si el clima deja de cambiar.",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "Prueba esta opción si el clima deja de cambiar. Puede bloquear la misión del huracán: desactívala antes de jugarla.",
   "Turn back on if you see blocky edges.": "Vuelve a activarlo si ves bordes pixelados.",
   "Turn off": "Desactivar",
   "Turn on": "Activar",
@@ -1253,5 +1253,17 @@ export default {
   "Installed version: v{0}": "Versión instalada: v{0}",
   "Could not check for updates. Check your connection and try again.": "No se pudo buscar actualizaciones. Comprueba tu conexión e inténtalo de nuevo.",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "No se instaló la actualización. Tu versión actual, tus partidas y tus ajustes siguen igual.",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec se actualizó a la versión v{0}. Tus partidas y tus ajustes siguen aquí."
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec se actualizó a la versión v{0}. Tus partidas y tus ajustes siguen aquí.",
+  "Fast mesh path": "Vía rápida de mallas",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "Más FPS en tarjetas AMD RX 5000. Desactívala si ves objetos rotos o que faltan.",
+  "Free space": "Liberar espacio",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "Borra la caché temporal de carga. Nunca toca partidas, ajustes, shaders ni el juego.",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "¿Borrar la caché temporal de carga ({0} GB)? Tus partidas, ajustes y archivos del juego seguirán a salvo.",
+  "Freed {0} GB.": "Se liberaron {0} GB.",
+  "Close the game before clearing the cache.": "Cierra el juego antes de liberar la caché.",
+  "Nothing to free.": "No hay nada que liberar.",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "La vía rápida de mallas necesita preparar los shaders otra vez. Hazlo antes de jugar.",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "Preparación de shaders completada ({0} de vía rápida fallaron). Puedes jugar igual.",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "Preparación de shaders completada ({0} de vía rápida sin guardar). Puedes jugar igual.",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "Preparación de shaders completada ({0} de vía rápida fallaron y {1} sin guardar). Puedes jugar igual."
 } satisfies Record<string, string>

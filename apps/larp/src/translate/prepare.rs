@@ -594,6 +594,54 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             s.failed_pipelines,
         );
     }
+    if pipelines
+        && mesh_support == Some(false)
+        && std::env::var_os("LARP_MESH_FAST").is_some_and(|v| v == "1")
+        && let (Some((host, _)), Some(journal)) = (&device, &journal)
+    {
+        let fast_threads = if amd { threads.min(8) } else { threads };
+        let fast = larp_gpu::pipeline::prepare_fast_mesh_pipelines(
+            &host.device,
+            mode == PrepareMode::Full,
+            fast_threads,
+            |key, quad, warm| {
+                let id_hash = blake3::hash(format!("fast-mesh-v1:{key}:{quad}").as_bytes());
+                let mut outcome = None;
+                let check = journal.validate(id_hash, HwStage::Ms, key.as_bytes(), || {
+                    let res = warm();
+                    let ok = res.is_ok();
+                    outcome = Some(res);
+                    PipelineCheck::Attempted(ok)
+                });
+                if let PipelineCheck::DeferredAfterCrash(id) = check {
+                    journal.consume(id);
+                    return larp_gpu::pipeline::FastMeshStep::Deferred;
+                }
+                match outcome {
+                    Some(res) => larp_gpu::pipeline::FastMeshStep::Run(res),
+                    None => larp_gpu::pipeline::FastMeshStep::Deferred,
+                }
+            },
+            |done, count| {
+                print_status(format!("fast_mesh    {done}/{count} saved fast-mesh combinations"));
+            },
+        );
+        if fast.stalled_writes != 0 {
+            eprintln!(
+                "Shader preparation: {} fast-mesh cache writes stalled and were not confirmed on disk.",
+                fast.stalled_writes,
+            );
+        }
+        if fast.total != 0 {
+            println!(
+                "fast_mesh    {}/{} prepared ({} failed, {} skipped)",
+                fast.prepared,
+                fast.total,
+                fast.failed,
+                fast.skipped,
+            );
+        }
+    }
     let (hits, misses) = d3d12x::shader_cache_stats();
     println!(
         "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} mode={mode:?} history_ms={}",

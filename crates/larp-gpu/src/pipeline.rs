@@ -1622,6 +1622,174 @@ pub fn offline_host() -> Result<windows::Win32::Graphics::Direct3D12::ID3D12Devi
     Ok(host.device.clone())
 }
 
+/// Result of executing one saved fast-mesh combination through the caller's journal.
+pub enum FastMeshStep {
+    Run(Result<bool, String>),
+    Deferred,
+}
+
+/// Result summary for [`prepare_fast_mesh_pipelines`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FastMeshReport {
+    pub total: usize,
+    pub prepared: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub stalled_writes: u64,
+}
+
+struct FastMeshJob {
+    key: String,
+    shaders: Vec<Arc<Shader>>,
+    graphics: Arc<host::GraphicsState>,
+    quad: bool,
+}
+
+// SAFETY: matches `make::Pending` (`PCSTR` input-element pointers point into
+// `GraphicsState`'s own immutable `names`, and no field is mutated after build).
+unsafe impl Send for FastMeshJob {}
+// SAFETY: as above.
+unsafe impl Sync for FastMeshJob {}
+
+/// Offline phase-2 warm for saved emulated mesh fast-path pipelines.
+/// Does nothing unless `LARP_MESH_FAST=1`.
+pub fn prepare_fast_mesh_pipelines(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    all_created: bool,
+    threads: usize,
+    run_item: impl Fn(&str, bool, &mut dyn FnMut() -> Result<bool, String>) -> FastMeshStep + Sync,
+    mut progress: impl FnMut(usize, usize) + Send,
+) -> FastMeshReport {
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicUsize;
+
+    if !std::env::var_os("LARP_MESH_FAST").is_some_and(|v| v == "1") {
+        return FastMeshReport::default();
+    }
+    if !crate::mesh_emu::fast_enabled() || blobs::dir().is_none() {
+        return FastMeshReport::default();
+    }
+    let drawn = created::drawn();
+    let quads = created::quads();
+    let list = if all_created {
+        created::list()
+    } else {
+        created::drawn_list(|key| make::drawn_history(key, &drawn, &quads).0).0
+    };
+    let mut kept = Vec::new();
+    let mut hashes = HashSet::new();
+    for listed in list {
+        if !listed.shaders.iter().any(|(stage, _)| *stage == "mesh")
+            || listed.shaders.iter().any(|(stage, _)| !matches!(*stage, "mesh" | "pixel"))
+        {
+            continue;
+        }
+        let key = listed.key();
+        let (_, wants_quad) = make::drawn_history(&key, &drawn, &quads);
+        for (_, hash) in &listed.shaders {
+            hashes.insert(hash.clone());
+        }
+        kept.push((listed, key, wants_quad));
+    }
+    if kept.is_empty() {
+        return FastMeshReport::default();
+    }
+    let hash_refs: HashSet<&str> = hashes.iter().map(String::as_str).collect();
+    let mut containers = created::selected_containers(&hash_refs);
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::new();
+    let mut pre_skipped = 0usize;
+    for (listed, key, wants_quad) in kept {
+        let Some(graphics) = listed.graphics() else {
+            pre_skipped += 1;
+            continue;
+        };
+        let shaders: Option<Vec<Arc<Shader>>> = listed
+            .shaders
+            .iter()
+            .map(|(stage, hash)| {
+                let shader = containers.get_mut(hash)?.resolve(stage);
+                (shader.stage == *stage).then_some(shader)
+            })
+            .collect();
+        let Some(shaders) = shaders else {
+            pre_skipped += 1;
+            continue;
+        };
+        if seen.insert((key.clone(), false)) {
+            jobs.push(FastMeshJob { key: key.clone(), shaders: shaders.clone(), graphics: Arc::clone(&graphics), quad: false });
+        }
+        if wants_quad && shaders.iter().any(|s| s.stage == "pixel") && seen.insert((key.clone(), true)) {
+            jobs.push(FastMeshJob { key, shaders, graphics, quad: true });
+        }
+    }
+    let total = jobs.len();
+    if total == 0 {
+        return FastMeshReport { total: 0, prepared: 0, skipped: pre_skipped, failed: 0, stalled_writes: 0 };
+    }
+    let capped = if larp_shader::emit::host_is_amd() { threads.min(8) } else { threads };
+    let workers = compile_slots(capped.max(1)).clamp(1, total);
+    let next = AtomicUsize::new(0);
+    let finished = AtomicUsize::new(0);
+    let prepared = AtomicUsize::new(0);
+    let skipped = AtomicUsize::new(pre_skipped);
+    let failed = AtomicUsize::new(0);
+    let report = Mutex::new(&mut progress);
+    let _ = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let jobs = &jobs;
+            let next = &next;
+            let finished = &finished;
+            let prepared = &prepared;
+            let skipped = &skipped;
+            let failed = &failed;
+            let run_item = &run_item;
+            let report = &report;
+            if let Err(error) = worker_builder().spawn_scoped(scope, move || loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(job) = jobs.get(idx) else { break };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut warm = || host::warm_fast_mesh_on(device, &job.shaders, &job.graphics, job.quad);
+                    run_item(&job.key, job.quad, &mut warm)
+                }));
+                match result {
+                    Ok(FastMeshStep::Run(Ok(true))) => {
+                        prepared.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(FastMeshStep::Run(Ok(false))) | Ok(FastMeshStep::Deferred) => {
+                        skipped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(FastMeshStep::Run(Err(error))) => {
+                        tracing::warn!(%error, quad = job.quad, "fast mesh prepare: combination failed");
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => {
+                        tracing::warn!(quad = job.quad, "fast mesh prepare: combination panicked");
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                if (done == 1 || done == total || done % 10 == 0)
+                    && let Ok(mut cb) = report.lock()
+                {
+                    cb(done, total);
+                }
+            }) {
+                tracing::warn!(%error, "fast mesh prepare: failed to spawn worker");
+                break;
+            }
+        }
+    });
+    let stalled_writes = blobs::drain_while_progressing();
+    FastMeshReport {
+        total,
+        prepared: prepared.load(Ordering::Relaxed),
+        skipped: skipped.load(Ordering::Relaxed),
+        failed: failed.load(Ordering::Relaxed),
+        stalled_writes,
+    }
+}
+
 pub fn warm_mesh_compute(shader: &larp_shader::emit::HostShader) -> Result<(), String> {
     host::warm_mesh_compute(shader)
 }

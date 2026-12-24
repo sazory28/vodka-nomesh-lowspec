@@ -1205,7 +1205,7 @@ export default {
   "Tree tessellation": "나무 테셀레이션",
   "Trigger Strength": "트리거 강도",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "AMD 또는 Intel GPU에서는 FSR 품질 모드와 2× 프레임 생성을 함께 사용해 보세요.",
-  "Try this if the weather stops changing.": "날씨가 바뀌지 않으면 이 옵션을 켜 보세요.",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "날씨가 바뀌지 않으면 이 옵션을 켜 보세요. 허리케인 임무가 막힐 수 있으니 임무 전에 끄세요.",
   "Turn back on if you see blocky edges.": "화면 가장자리가 네모나게 깨져 보이면 다시 켜세요.",
   "Turn off": "끄기",
   "Turn on": "켜기",
@@ -1467,5 +1467,17 @@ export default {
   "Installed version: v{0}": "설치된 버전: v{0}",
   "Could not check for updates. Check your connection and try again.": "업데이트를 확인할 수 없습니다. 연결을 확인한 후 다시 시도하세요.",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "업데이트가 설치되지 않았습니다. 현재 버전, 저장된 게임, 설정은 변경되지 않았습니다.",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec이 v{0}(으)로 업데이트되었습니다. 저장된 게임과 설정은 그대로 있습니다."
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec이 v{0}(으)로 업데이트되었습니다. 저장된 게임과 설정은 그대로 있습니다.",
+  "Fast mesh path": "빠른 메시 경로",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "AMD RX 5000 카드에서 FPS가 높아집니다. 물체가 깨지거나 사라지면 끄세요.",
+  "Free space": "공간 확보",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "임시 로딩 캐시만 삭제합니다. 저장 파일, 설정, 셰이더, 게임 파일은 건드리지 않습니다.",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "임시 로딩 캐시({0} GB)를 삭제할까요? 저장 파일, 설정, 게임 파일은 안전하게 유지됩니다.",
+  "Freed {0} GB.": "{0} GB를 확보했습니다.",
+  "Close the game before clearing the cache.": "캐시를 비우기 전에 게임을 종료하세요.",
+  "Nothing to free.": "비울 항목이 없습니다.",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "빠른 메시 경로를 사용하려면 셰이더를 다시 준비해야 합니다. 플레이하기 전에 진행하세요.",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "셰이더 준비 완료 (빠른 메시 {0}개 실패). 그래도 플레이할 수 있습니다.",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "셰이더 준비 완료 (빠른 메시 {0}개 저장되지 않음). 그래도 플레이할 수 있습니다.",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "셰이더 준비 완료 (빠른 메시 {0}개 실패, {1}개 저장되지 않음). 그래도 플레이할 수 있습니다."
 } satisfies Record<string, string>

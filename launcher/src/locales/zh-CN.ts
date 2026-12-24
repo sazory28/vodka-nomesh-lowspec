@@ -1193,7 +1193,7 @@ export default {
   "Tree tessellation": "树木曲面细分",
   "Trigger Strength": "扳机强度",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "使用 AMD 或 Intel 显卡时，建议试试 FSR「质量」模式搭配 2× 帧生成。",
-  "Try this if the weather stops changing.": "如果天气一直不变，请尝试开启此项。",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "如果天气一直不变，请尝试开启此项。可能会卡住飓风任务：游玩该任务前请关闭。",
   "Turn back on if you see blocky edges.": "如果画面边缘出现色块，请重新开启此项。",
   "Turn off": "关闭",
   "Turn on": "开启",
@@ -1453,5 +1453,17 @@ export default {
   "Installed version: v{0}": "已安装版本：v{0}",
   "Could not check for updates. Check your connection and try again.": "无法检查更新。请检查网络连接后重试。",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "更新未安装。当前版本、存档和设置均未更改。",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec 已更新到 v{0}。你的存档和设置都还在。"
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec 已更新到 v{0}。你的存档和设置都还在。",
+  "Fast mesh path": "快速网格路径",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "在 AMD RX 5000 显卡上提升帧率。如果物体破损或缺失，请关闭。",
+  "Free space": "释放空间",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "仅清除临时加载缓存。不会影响存档、设置、着色器或游戏文件。",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "删除临时加载缓存（{0} GB）？您的存档、设置和游戏文件都不会受到影响。",
+  "Freed {0} GB.": "已释放 {0} GB。",
+  "Close the game before clearing the cache.": "请先关闭游戏，再清理缓存。",
+  "Nothing to free.": "没有可释放的空间。",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "快速网格路径需要重新准备着色器。请在开始游戏前完成。",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "着色器准备完成（{0} 个快速网格失败）。您仍可以正常游玩。",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "着色器准备完成（{0} 个快速网格未保存）。您仍可以正常游玩。",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "着色器准备完成（{0} 个快速网格失败，{1} 个未保存）。您仍可以正常游玩。"
 } satisfies Record<string, string>

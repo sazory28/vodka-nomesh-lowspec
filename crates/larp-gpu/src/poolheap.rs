@@ -465,6 +465,29 @@ fn tiled_size(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC) -> Option<u6
     (info.SizeInBytes != u64::MAX && info.Alignment != 0).then_some(info.SizeInBytes)
 }
 
+/// What a member takes in the layout: `placed` bytes where it is placed
+/// whole, and where it is reserved (`tiled`) the bytes of its tiles, the
+/// only ones [`map`] maps. A placed volume takes a 64 KiB tile for each of
+/// its slices on AMD (26x15x512 R16F: 32 MB, 1 MB in tiles), which the
+/// larger of the two kept in the heap for nothing.
+fn member_size(placed: u64, tiled: Option<u64>, tiles_only: bool) -> u64 {
+    match tiled {
+        Some(tiled) if tiles_only => tiled,
+        Some(tiled) => placed.max(tiled),
+        None => placed,
+    }
+}
+
+/// `VODKA_RX_ALIAS_TILE_SIZE=0` goes back to the larger of the two sizes.
+fn tile_size_only() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var("VODKA_RX_ALIAS_TILE_SIZE").as_deref() != Ok("0");
+        tracing::info!(on, "alias pool: members in tiles take the size of their tiles (VODKA_RX_ALIAS_TILE_SIZE)");
+        on
+    });
+    *ON
+}
+
 /// `desc` as a reserved resource is made: a texture in 64 KiB tiles.
 pub(crate) fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC {
     let mut desc = *desc;
@@ -515,6 +538,7 @@ pub(crate) fn map(resource: &ID3D12Resource, heap: &ID3D12Heap, tiles: &[u32]) -
     unsafe { host.device.GetResourceTiling(resource, Some(&mut count), None, None, None, 0, std::ptr::null_mut()) };
     if count == 0 || count as usize > tiles.len() || !hold(resource, heap) {
         COUNT[MORE_TILES].fetch_add(1, Relaxed);
+        tracing::warn!(count, laid_out = tiles.len(), "alias pool: a copy in tiles is made on its own");
         return false;
     }
     let mapping = Mapping { resource: resource.clone(), heap: heap.clone(), ranges: ranges(&tiles[..count as usize]), tiles: count };
@@ -812,10 +836,11 @@ fn try_layout(
                 .then(|| castable_info(host, &reserved_desc(&m.desc), &m.casts))
                 .flatten();
             (
-                info.SizeInBytes
-                    .max(castable.map_or(0, |c| c.0))
-                    .max(in_tiles.unwrap_or(0))
-                    .max(castable_tiled.map_or(0, |c| c.0)),
+                member_size(
+                    info.SizeInBytes.max(castable.map_or(0, |c| c.0)),
+                    in_tiles.map(|t| t.max(castable_tiled.map_or(0, |c| c.0))),
+                    tile_size_only(),
+                ),
                 info.Alignment
                     .max(castable.map_or(0, |c| c.1))
                     .max(castable_tiled.map_or(0, |c| c.1))
@@ -2030,6 +2055,56 @@ mod tiled_layout_tests {
         assert!(!amd_tiled_opt_in(Some("1"), false));
         assert!(amd_tiled_opt_in(Some("1"), true));
         assert!(amd_tiled_opt_in(Some(" on "), true));
+    }
+
+    #[test]
+    fn a_member_in_tiles_takes_only_its_tiles() {
+        assert_eq!(member_size(32 << 20, Some(1 << 20), true), 1 << 20);
+        assert_eq!(member_size(32 << 20, Some(1 << 20), false), 32 << 20);
+        assert_eq!(member_size(1 << 19, Some(1 << 20), true), 1 << 20);
+        // Placed whole (depth and stencil): never less than the host asks.
+        assert_eq!(member_size(41 << 20, None, true), 41 << 20);
+    }
+
+    /// On the local GPU: the title's volumes, reserved, have no more tiles
+    /// than the size they are laid out with.
+    #[test]
+    fn reserved_volumes_have_the_tiles_they_are_laid_out_with() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let Some(host) = crate::host::host() else {
+            eprintln!("no host GPU; skipping");
+            return;
+        };
+        for (w, h, d, format) in [
+            (26, 15, 512, DXGI_FORMAT_R16_FLOAT),
+            (35, 20, 192, DXGI_FORMAT_R32_UINT),
+            (70, 40, 68, DXGI_FORMAT_R11G11B10_FLOAT),
+            (33, 33, 33, DXGI_FORMAT_R16G16B16A16_FLOAT),
+        ] {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+                Width: w,
+                Height: h,
+                DepthOrArraySize: d,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let size = tiled_size(host, &desc).expect("tiled size");
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation of a reserved resource, nothing mapped.
+            unsafe {
+                host.device
+                    .CreateReservedResource(&reserved_desc(&desc), D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+                    .expect("CreateReservedResource");
+                let mut count = 0u32;
+                host.device.GetResourceTiling(&made.unwrap(), Some(&mut count), None, None, None, 0, std::ptr::null_mut());
+                assert!(count > 0 && u64::from(count) * PAGE as u64 <= size, "{w}x{h}x{d}: {count} tiles, {size} bytes");
+            }
+        }
     }
 
     /// Hardware D3D12 Debug Layer test on the local GPU (`LARP_D3D12_DEBUG=1`):

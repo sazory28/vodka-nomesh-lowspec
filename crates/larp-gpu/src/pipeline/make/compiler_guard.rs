@@ -213,6 +213,23 @@ pub(in crate::pipeline) fn driver_call<T>(create: impl FnOnce() -> T) -> T {
     create()
 }
 
+/// Runs `create` with the worker's recovery ([`driver_call`]) set aside, for
+/// a call whose own guard (`host::compiler_guard`) returns the fault as an
+/// error. Only where that guard is on: without it the worker's one stays.
+pub(in crate::pipeline) fn caught_here<T>(create: impl FnOnce() -> T) -> T {
+    struct Rearm(bool);
+    impl Drop for Rearm {
+        fn drop(&mut self) {
+            IN_DRIVER.set(self.0);
+        }
+    }
+    if !crate::pipeline::host::compiler_guard::returns_faults() {
+        return create();
+    }
+    let _rearm = Rearm(IN_DRIVER.replace(false));
+    create()
+}
+
 /// The cached blob each worker is creating its pipeline from, while it is in
 /// the driver ([`driver_load`]); read by the watcher after a fault, never by
 /// the handler.
@@ -428,6 +445,17 @@ fn record(pipeline: &Pending) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fault_returned_by_its_own_guard_leaves_the_workers_recovery_as_it_was() {
+        let returns = crate::pipeline::host::compiler_guard::returns_faults();
+        for armed in [false, true] {
+            IN_DRIVER.set(armed);
+            assert_eq!(caught_here(|| IN_DRIVER.get()), armed && !returns);
+            assert_eq!(IN_DRIVER.get(), armed);
+        }
+        IN_DRIVER.set(false);
+    }
 
     #[test]
     fn recognizes_6700_xt_write_without_catching_unrelated_faults() {

@@ -704,7 +704,52 @@ fn recording_opt_in(value: Option<&str>) -> bool {
 /// so the runner scopes the boost to the title's actual render phases.
 pub fn recording_priority_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| recording_opt_in(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
+    *ON.get_or_init(|| hold_recorders() || recording_opt_in(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
+}
+
+/// `LARP_RECORD_PRIORITY=hold`: the threads that record the frame stay at
+/// +2 for good, above the title's capped job threads (+1), which are more
+/// than there are processors and would run before them. Only on <=12 logical
+/// processors. After the `ranked` order of LumeGX-RDNA1 v1.0.13 (gabztoo,
+/// GPL-3.0-or-later); the job, sound and submit threads are left as they are.
+fn hold_recorders() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = title_priority_max().is_some()
+            && std::env::var("LARP_RECORD_PRIORITY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("hold"));
+        if on {
+            tracing::info!("recording threads held at +2 (LARP_RECORD_PRIORITY=hold)");
+        }
+        on
+    })
+}
+
+/// How many threads may be held: the render thread and the title's 5
+/// recording helpers. Any other thread that runs a phase stays as it is.
+const HELD_MOST: usize = 6;
+
+/// The priority to give a recording thread now at `now`, if it needs one.
+fn held(now: i32, seat: bool) -> Option<i32> {
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
+    // (A failed GetThreadPriority is i32::MAX: nothing to do then.)
+    (seat && now < THREAD_PRIORITY_HIGHEST).then_some(THREAD_PRIORITY_HIGHEST)
+}
+
+/// At the start of each phase, because the title can set its own again.
+fn hold_recorder() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadPriority, SetThreadPriority};
+    static SEATS: AtomicUsize = AtomicUsize::new(0);
+    thread_local!(static SEAT: bool = SEATS.fetch_add(1, Ordering::Relaxed) < HELD_MOST);
+    let seat = SEAT.with(|seat| *seat);
+    // SAFETY: the pseudo-handle is used synchronously on the calling thread.
+    unsafe {
+        let now = GetThreadPriority(GetCurrentThread());
+        if let Some(to) = held(now, seat) {
+            let done = SetThreadPriority(GetCurrentThread(), to) != 0;
+            tracing::debug!(thread = GetCurrentThreadId(), now, to, done, "recording thread held");
+        }
+    }
 }
 
 /// Preserve the title's priority cap and any priority change during a phase.
@@ -712,6 +757,10 @@ pub fn recording_priority_enabled() -> bool {
 pub fn with_recording_priority<T>(record: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
     if !recording_priority_enabled() {
+        return record();
+    }
+    if hold_recorders() {
+        hold_recorder();
         return record();
     }
     // SAFETY: the pseudo-handle is used synchronously on the calling thread.
@@ -805,6 +854,16 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+
+    #[test]
+    fn a_held_recorder_is_raised_once_and_never_lowered() {
+        assert_eq!(super::held(0, true), Some(2));
+        assert_eq!(super::held(1, true), Some(2));
+        for now in [2, 15, i32::MAX] {
+            assert_eq!(super::held(now, true), None);
+        }
+        assert_eq!(super::held(0, false), None);
+    }
 
     #[test]
     fn recording_priority_requires_explicit_opt_in() {

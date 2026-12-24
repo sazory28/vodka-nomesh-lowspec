@@ -214,7 +214,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'weatherFix',
     label: 'Dynamic Weather Fix (Experimental)',
-    description: 'Try this if the weather stops changing.',
+    description: 'Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.',
     control: 'toggle',
   },
   {
@@ -413,6 +413,12 @@ export const launchFields: LaunchFieldMeta[] = [
       ['balanced', 'Balanced (Recommended)'],
       ['performance', 'Performance'],
     ],
+  },
+  {
+    key: 'lowspecFastMesh',
+    label: 'Fast mesh path',
+    description: 'Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.',
+    control: 'toggle',
   },
   {
     key: 'lowspecMeshProfile',
@@ -655,6 +661,7 @@ export const lowspecEngineFields: string[] = [
   'lowspecShadowMesh',
   'lowspecAmbientProfile',
   'lowspecMeshProfile',
+  'lowspecFastMesh',
   'lowspecMeshSlots',
   'lowspecStreamLargePct',
   'lowspecCopyCapPct',

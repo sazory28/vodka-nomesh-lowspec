@@ -44,6 +44,11 @@ export function supportsNativeFsr4(hw?: Hardware): boolean {
   return !!hw && (hw.vendorId == null || hw.vendorId === 0x1002) && /\bRX\s*90\d0\b/i.test(hw.gpu ?? '')
 }
 
+export function isRdna1(hw?: Hardware): boolean {
+  if (!hw || hw.vendorId !== 0x1002 || hw.meshShaders === true) return false
+  return /\bRX\s*(?:5300|5500|5600|5700)M?\b/i.test(hw.gpu ?? '')
+}
+
 export function supportsNativeMesh(hw?: Hardware): boolean {
   if (!hw) return false
   if (typeof hw.meshShaders === 'boolean') return hw.meshShaders

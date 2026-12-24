@@ -872,3 +872,54 @@ test('all 12 catalogs cover the update window', async () => {
     }
   }
 })
+
+test('fast-mesh re-prepare notice and warnings are localized in all 12 locales and refresh immediately on toggle', async () => {
+  const notices = [
+    'Fast mesh path needs shaders prepared again. Do it before you play.',
+    'Prepare Shaders finished ({0} fast-mesh failed). You can still play.',
+    'Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.',
+    'Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.',
+  ]
+  for (const code of languages) {
+    await setLanguage(code, null)
+    for (const key of notices) {
+      const localized = t(key, '2', '3')
+      assert.notEqual(localized, key.replace('{0}', '2').replace('{1}', '3'), `${code}: ${key}`)
+    }
+    assert.equal(
+      backendText('Prepare Shaders finished (2 fast-mesh failed). You can still play.'),
+      t('Prepare Shaders finished ({0} fast-mesh failed). You can still play.', '2'),
+      code,
+    )
+    assert.equal(
+      backendText('Prepare Shaders finished (3 fast-mesh unsaved). You can still play.'),
+      t('Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.', '3'),
+      code,
+    )
+    assert.equal(
+      backendText('Prepare Shaders finished (2 fast-mesh failed, 3 unsaved). You can still play.'),
+      t('Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.', '2', '3'),
+      code,
+    )
+  }
+  await setLanguage('en', null)
+  const main = ts.createSourceFile('main.ts', read('../src/main.ts'), ts.ScriptTarget.Latest, true)
+  const fn = main.statements.filter(node => ts.isFunctionDeclaration(node) &&
+    ['setLaunchOptionValue', 'launchChoiceLabel'].includes(node.name?.text))
+  const events = []
+  const config = { launch: { lowspecFastMesh: false } }
+  const { setLaunchOptionValue } = runInNewContext(
+    ts.transpileModule(fn.map(n => n.getText()).join('\n') + '\n;({ setLaunchOptionValue })', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText,
+    {
+      config, launchFields, t,
+      saveConfig: async () => {},
+      refreshSettingsViewPreservingFocus() {},
+      refreshShadersReady: notifyFast => events.push(['shaders', notifyFast]),
+      refreshCompleteLoad: () => events.push(['complete']),
+    },
+  )
+  setLaunchOptionValue('lowspecFastMesh', true)
+  assert.deepEqual(events, [['shaders', true], ['complete']])
+})

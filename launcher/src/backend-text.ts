@@ -44,6 +44,9 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Imported (\d+) save files\./, 'Imported {0} save files.'],
   [/ Geometry batching returns to Safe on this card\.$/, ' Geometry batching returns to Safe on this card.'],
   [/ Your previous VODKA saves were kept in (.+)\.$/, ' Your previous VODKA saves were kept in {0}.'],
+  [/^Prepare Shaders finished \((\d+) fast-mesh failed\)\. You can still play\.$/, 'Prepare Shaders finished ({0} fast-mesh failed). You can still play.'],
+  [/^Prepare Shaders finished \((\d+) fast-mesh unsaved\)\. You can still play\.$/, 'Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.'],
+  [/^Prepare Shaders finished \((\d+) fast-mesh failed, (\d+) unsaved\)\. You can still play\.$/, 'Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.'],
 ]
 
 export function backendText(source: string): string {

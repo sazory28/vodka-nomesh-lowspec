@@ -51,7 +51,38 @@ pub enum GroupedMesh {
     No,
 }
 
+/// Shared mesh-output buffer target (MiB) for RDNA 1 GPUs with at least 5.5 GiB VRAM.
+pub fn rdna1_mesh_shared_mb(vram_bytes: Option<usize>) -> Option<&'static str> {
+    let bytes = vram_bytes?;
+    if bytes < (11 << 30) / 2 {
+        None
+    } else if bytes < (15 << 30) / 2 {
+        Some("128")
+    } else {
+        Some("256")
+    }
+}
+
 impl Hardware {
+    pub fn vram_bytes(&self) -> Option<usize> {
+        self.vram_bytes
+    }
+
+    pub fn ram_bytes(&self) -> Option<u64> {
+        self.ram_bytes
+    }
+
+    /// AMD Radeon RX 5000 (RDNA 1), which lacks hardware mesh shaders.
+    pub fn is_rdna1(&self) -> bool {
+        if self.vendor_id != Some(0x1002) || self.mesh_shaders == Some(true) {
+            return false;
+        }
+        let name = self.gpu.as_deref().unwrap_or_default();
+        ["RX 5300", "RX 5500", "RX 5600", "RX 5700"]
+            .iter()
+            .any(|model| name.contains(model))
+    }
+
     pub fn grouped_mesh(&self) -> GroupedMesh {
         let name = self.gpu.as_deref().unwrap_or_default();
         // 5.5 GB: what a 6 GB card reports at least. The path takes more memory than the old one.
@@ -61,7 +92,7 @@ impl Hardware {
         let any = |models: &[&str]| models.iter().any(|model| name.contains(model));
         match self.vendor_id {
             Some(0x1002) if any(&["RX 5600 XT"]) => GroupedMesh::Tested,
-            Some(0x1002) if any(&["RX 5600", "RX 5700"]) => GroupedMesh::Untested,
+            Some(0x1002) if any(&["RX 5500", "RX 5600", "RX 5700"]) => GroupedMesh::Untested,
             Some(0x10de) if any(&["GTX 1060", "GTX 1070", "GTX 1080"]) => GroupedMesh::Untested,
             _ => GroupedMesh::No,
         }
@@ -530,5 +561,36 @@ mod tests {
         let empty = describe(vec![], "Windows".into());
         assert!(empty.gpu.is_none() && empty.driver_version.is_none());
         assert!(empty.cpu.is_some_and(|name| !name.contains('\0')));
+    }
+
+    #[test]
+    fn rdna1_detection_and_shared_mesh_memory_match_each_card_class() {
+        let make = |name: &str, vendor, vram_gb: usize, mesh| {
+            let mut adapter = card(vendor, None);
+            adapter.gpu = name.into();
+            adapter.vram = vram_gb << 30;
+            adapter.mesh_shaders = Some(mesh);
+            describe(vec![adapter], String::new())
+        };
+        for (name, vendor, vram_gb, mesh, want_rdna1, want_mb, want_grouped) in [
+            ("AMD Radeon RX 5500 XT", 0x1002, 4, false, true, None, GroupedMesh::No),
+            ("AMD Radeon RX 5500 XT", 0x1002, 8, false, true, Some("256"), GroupedMesh::Untested),
+            ("AMD Radeon RX 5600 XT", 0x1002, 6, false, true, Some("128"), GroupedMesh::Tested),
+            ("AMD Radeon RX 5700 XT", 0x1002, 8, false, true, Some("256"), GroupedMesh::Untested),
+            ("AMD Radeon RX 580", 0x1002, 8, false, false, Some("256"), GroupedMesh::No),
+            ("AMD Radeon RX 6600", 0x1002, 8, true, false, Some("256"), GroupedMesh::No),
+            ("NVIDIA GeForce GTX 1070", 0x10de, 8, false, false, Some("256"), GroupedMesh::Untested),
+            ("NVIDIA GeForce RTX 3070", 0x10de, 8, true, false, Some("256"), GroupedMesh::No),
+            ("Intel(R) Arc(TM) A770 Graphics", 0x8086, 8, true, false, Some("256"), GroupedMesh::No),
+        ] {
+            let hw = make(name, vendor, vram_gb, mesh);
+            assert_eq!(hw.is_rdna1(), want_rdna1, "{name} {vram_gb}GB");
+            assert_eq!(rdna1_mesh_shared_mb(hw.vram_bytes()), want_mb, "{name} {vram_gb}GB");
+            assert_eq!(hw.grouped_mesh(), want_grouped, "{name} {vram_gb}GB");
+        }
+        assert_eq!(rdna1_mesh_shared_mb(None), None);
+        assert_eq!(rdna1_mesh_shared_mb(Some(6 << 30)), Some("128"));
+        assert_eq!(rdna1_mesh_shared_mb(Some(4 << 30)), None);
+        assert_eq!(rdna1_mesh_shared_mb(Some(8 << 30)), Some("256"));
     }
 }

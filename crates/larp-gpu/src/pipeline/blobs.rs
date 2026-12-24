@@ -789,6 +789,18 @@ impl Attempt<'_> {
         // SAFETY: the caller supplies a live descriptor for this attempt.
         unsafe { super::host::compiler_guard::create(desc, self.name, mode) }
     }
+
+    /// [`Attempt::create`] for a pipeline its caller can do without (the fast
+    /// mesh path, which has the ordinary one behind it): a driver fault comes
+    /// back as an error on every thread, instead of leaving a pipeline
+    /// worker parked and its draws skipped (`make::compiler_guard`).
+    pub(super) unsafe fn create_or_fall_back(
+        &self,
+        desc: larp_shader::emit::host::PipelineDesc<'_>,
+    ) -> windows::core::Result<ID3D12PipelineState> {
+        // SAFETY: as the caller's.
+        super::make::compiler_guard::caught_here(|| unsafe { self.create(desc) })
+    }
 }
 
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
@@ -1353,6 +1365,46 @@ pub(crate) fn end() {
         .unwrap_or_else(|e| e.into_inner()),
     );
     say("the end");
+}
+
+/// Waits for the writer queue to empty while it keeps making progress.
+/// Returns the number of entries still pending if no progress occurs within
+/// each polling window (leaves [`end`]'s 2 s gameplay wait unchanged).
+pub(crate) fn drain_while_progressing() -> u64 {
+    const STALL_WINDOW: Duration = Duration::from_secs(5);
+    let (lock, done) = &FLUSH;
+    let mut last_written = COUNTS.written.load(Acquire);
+    let mut last_failed = COUNTS.write_failed.load(Acquire);
+    let mut last_queue = COUNTS.queue.load(Acquire);
+    while last_queue > 0 {
+        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            done.wait_timeout_while(held, STALL_WINDOW, |_| {
+                COUNTS.queue.load(Acquire) > 0
+            })
+            .unwrap_or_else(|e| e.into_inner()),
+        );
+        let queue = COUNTS.queue.load(Acquire);
+        if queue == 0 {
+            break;
+        }
+        let written = COUNTS.written.load(Acquire);
+        let failed = COUNTS.write_failed.load(Acquire);
+        if written == last_written && failed == last_failed && queue >= last_queue {
+            tracing::warn!(
+                pending = queue,
+                written,
+                write_failed = failed,
+                "pipeline blobs: writer queue stalled while saving; stopping wait"
+            );
+            return queue;
+        }
+        last_written = written;
+        last_failed = failed;
+        last_queue = queue;
+    }
+    say("the end");
+    0
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the

@@ -661,6 +661,7 @@ pub fn translate_mesh_vertex_indexed(container: &[u8], emu: &MeshEmu, ps_dxil: O
     }) {
         return Err(ShaderError::Unsupported { offset: 0, what: "mesh vertex mode, indexed: an output per primitive or corner" });
     }
+    let plan = mesh_emu::with_position_guard(plan)?;
     let shader = lower::with_mesh_vertex_indexed(|| {
         lower::with_mesh_vertex(plan, || translate(container))
     })?;

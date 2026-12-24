@@ -7,6 +7,7 @@ import {
   cpuClass,
   effectiveVramGb,
   gpuPerformance,
+  isRdna1,
   recommend,
   supportsDlss, tune, memoryFit,
   supportsNativeFsr4,
@@ -450,4 +451,20 @@ test('the memory gauge follows the recommendation and warns past it', () => {
   assert.equal(fit(rx, { resolution: '1920x1080', textureDetail: 'full' }), 'over')
   assert.equal(fit(rx, { seriesX: true, frameGeneration: true }), 'over')
   assert.equal(fit(card('RTX 4080', 16, 16, 32, 0x10de), { seriesX: true }), 'fits')
+})
+
+test('isRdna1 matches only AMD RX 5000 cards without native mesh shaders', () => {
+  for (const [name, vendor, mesh, want] of [
+    ['AMD Radeon RX 5500 XT', 0x1002, false, true],
+    ['AMD Radeon RX 5600 XT', 0x1002, false, true],
+    ['AMD Radeon RX 5700 XT', 0x1002, false, true],
+    ['AMD Radeon RX 580', 0x1002, false, false],
+    ['AMD Radeon RX 6600', 0x1002, true, false],
+    ['NVIDIA GeForce GTX 1070', 0x10de, false, false],
+    ['NVIDIA GeForce RTX 3070', 0x10de, true, false],
+    ['Intel(R) Arc(TM) A770 Graphics', 0x8086, true, false],
+  ]) {
+    const hw = { ...card(name, 8, 12, 16, vendor), meshShaders: mesh }
+    assert.equal(isRdna1(hw), want, name)
+  }
 })

@@ -1011,7 +1011,7 @@ export default {
   "Tree tessellation": "Ağaç mozaikleme",
   "Trigger Strength": "Tetik gücü",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "AMD veya Intel kartlarda FSR Kalite modunu 2× kare oluşturmayla deneyin.",
-  "Try this if the weather stops changing.": "Hava durumu artık değişmiyorsa bunu deneyin.",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "Hava durumu artık değişmiyorsa bunu deneyin. Kasırga görevini engelleyebilir: görevi oynamadan önce kapatın.",
   "Turn back on if you see blocky edges.": "Kenarlar pikselli görünüyorsa tekrar açın.",
   "Turn off": "Kapat",
   "Turn on": "Aç",
@@ -1253,5 +1253,17 @@ export default {
   "Installed version: v{0}": "Yüklü sürüm: v{0}",
   "Could not check for updates. Check your connection and try again.": "Güncellemeler denetlenemedi. Bağlantını kontrol edip yeniden dene.",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "Güncelleme yüklenmedi. Mevcut sürümün, kayıtlı oyunların ve ayarların değişmedi.",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec v{0} sürümüne güncellendi. Kayıtlı oyunların ve ayarların yerinde duruyor."
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "VODKA NoMesh LowSpec v{0} sürümüne güncellendi. Kayıtlı oyunların ve ayarların yerinde duruyor.",
+  "Fast mesh path": "Hızlı mesh yolu",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "AMD RX 5000 kartlarda daha yüksek FPS. Nesneler bozulursa veya kaybolursa kapat.",
+  "Free space": "Yer aç",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "Yalnızca geçici yükleme önbelleğini siler. Kayıtlara, ayarlara, gölgelendiricilere ve oyuna dokunmaz.",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "Geçici yükleme önbelleği ({0} GB) silinsin mi? Kayıtların, ayarların ve oyun dosyaların güvende kalır.",
+  "Freed {0} GB.": "{0} GB yer açıldı.",
+  "Close the game before clearing the cache.": "Önbelleği temizlemeden önce oyunu kapat.",
+  "Nothing to free.": "Temizlenecek bir şey yok.",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "Hızlı ağ yolu gölgelendiricilerin yeniden hazırlanmasını gerektiriyor. Oynamadan önce bunu yap.",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "Shader hazırlığı tamamlandı ({0} hızlı ağ başarısız). Yine de oynayabilirsin.",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "Shader hazırlığı tamamlandı ({0} hızlı ağ kaydedilmedi). Yine de oynayabilirsin.",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "Shader hazırlığı tamamlandı ({0} hızlı ağ başarısız, {1} kaydedilmedi). Yine de oynayabilirsin."
 } satisfies Record<string, string>

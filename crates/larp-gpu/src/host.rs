@@ -5374,12 +5374,12 @@ struct Deferred {
     /// `NON_PIXEL_SHADER_RESOURCE` (`output`, `slot_map`) or `INDIRECT_ARGUMENT`
     /// (`indirect`) on this command list so we never emit per-draw `-> COMMON`
     /// full-pipeline drains; transitioned back to `COMMON` once in `HostList::close()`.
-    mesh_emu_out_srv: u64,
-    mesh_emu_ind_arg: u64,
-    mesh_emu_map_srv: u64,
-    mesh_emu_compact_read: u64,
+    mesh_emu_out_srv: u128,
+    mesh_emu_ind_arg: u128,
+    mesh_emu_map_srv: u128,
+    mesh_emu_compact_read: u128,
     mesh_emu_batch: Vec<crate::mesh_emu::PendingMeshDraw>,
-    mesh_emu_batch_mask: u64,
+    mesh_emu_batch_mask: u128,
     /// Bytes of the shared output buffer the open batch uses.
     mesh_emu_batch_bytes: u64,
     mesh_emu_om_tail: Vec<crate::mesh_emu::OmChange>,
@@ -13754,7 +13754,7 @@ impl HostList {
     /// [`HostList::flush_mesh_emu`]. Automatically flushes first if the slot
     /// would collide or the batch reached `RING` items.
     pub(crate) fn mesh_emu_push(&self, mut item: crate::mesh_emu::PendingMeshDraw) {
-        let bit = 1u64 << item.slot_index;
+        let bit = 1u128 << item.slot_index;
         let Some(bufs) = crate::mesh_emu::buffers() else {
             return;
         };
@@ -13898,7 +13898,7 @@ impl HostList {
     }
 
     // One deferred-state lock per batch. mesh_emu_push flushes before reusing a slot.
-    pub(crate) fn mesh_batch_states(&self, out: u64, indirect: u64, compact: u64) -> [u64; 3] {
+    pub(crate) fn mesh_batch_states(&self, out: u128, indirect: u128, compact: u128) -> [u128; 3] {
         self.mesh_emu_used.store(true, Ordering::Relaxed);
         let mut d = self.deferred();
         let before = [d.mesh_emu_out_srv, d.mesh_emu_ind_arg, d.mesh_emu_compact_read];
@@ -13913,10 +13913,10 @@ impl HostList {
     /// and marks it as `NON_PIXEL_SHADER_RESOURCE`.
     pub(crate) fn mesh_emu_take_output(&self, idx: usize) -> D3D12_RESOURCE_STATES {
         self.mesh_emu_used.store(true, Ordering::Relaxed);
-        let bit = 1u64 << crate::mesh_emu::buffers().map_or(idx, |b| b.out_index(idx));
+        let bit = 1u128 << crate::mesh_emu::buffers().map_or(idx, |b| b.out_index(idx));
         let mut d = self.deferred();
         if (d.mesh_emu_out_srv & bit) != 0 {
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+            crate::mesh_emu::output_read()
         } else {
             d.mesh_emu_out_srv |= bit;
             D3D12_RESOURCE_STATE_COMMON
@@ -13927,7 +13927,7 @@ impl HostList {
     /// buffer on this list (`COMMON` on first use, else `INDIRECT_ARGUMENT`)
     /// and marks it as `INDIRECT_ARGUMENT`.
     pub(crate) fn mesh_emu_take_indirect(&self, idx: usize) -> D3D12_RESOURCE_STATES {
-        let bit = 1u64 << idx;
+        let bit = 1u128 << idx;
         let mut d = self.deferred();
         if (d.mesh_emu_ind_arg & bit) != 0 {
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
@@ -13941,7 +13941,7 @@ impl HostList {
     /// buffer on this list (`COMMON` on first use, else `NON_PIXEL_SHADER_RESOURCE`)
     /// and marks it as `NON_PIXEL_SHADER_RESOURCE`.
     pub(crate) fn mesh_emu_take_slot_map(&self, idx: usize) -> D3D12_RESOURCE_STATES {
-        let bit = 1u64 << idx;
+        let bit = 1u128 << idx;
         let mut d = self.deferred();
         if (d.mesh_emu_map_srv & bit) != 0 {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -13955,7 +13955,7 @@ impl HostList {
     /// buffer on this list (`COMMON` on first use, else `INDEX_BUFFER | INDIRECT_ARGUMENT`)
     /// and marks it as `INDEX_BUFFER | INDIRECT_ARGUMENT`.
     pub(crate) fn mesh_emu_take_compact(&self, idx: usize) -> D3D12_RESOURCE_STATES {
-        let bit = 1u64 << idx;
+        let bit = 1u128 << idx;
         let mut d = self.deferred();
         if (d.mesh_emu_compact_read & bit) != 0 {
             D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
@@ -13992,7 +13992,7 @@ impl HostList {
         let mut used = out_mask | ind_mask | map_mask | compact_mask;
         while used != 0 {
             let i = used.trailing_zeros() as usize;
-            let bit = 1u64 << i;
+            let bit = 1u128 << i;
             used &= !bit;
             if i >= bufs.slot_count() {
                 break;
@@ -14001,7 +14001,7 @@ impl HostList {
             if (out_mask & bit) != 0 {
                 barriers.push((
                     &slot.output,
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    crate::mesh_emu::output_read(),
                     D3D12_RESOURCE_STATE_COMMON,
                 ));
             }
@@ -14027,7 +14027,7 @@ impl HostList {
                 ));
             }
         }
-        crate::mesh_emu::transitions(&self.list, &barriers);
+        crate::mesh_emu::sync::transitions(self, &barriers);
     }
 
     /// Opens the list for recording on one of this thread's allocators,
@@ -18476,6 +18476,30 @@ impl Host {
             };
             asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
         })
+    }
+
+    /// A heap for buffers in the card's memory that the CPU maps
+    /// ([`Host::card_mapped_buffer`]), counted in `pool` (`crate::hostmem`).
+    pub(crate) fn mapped_buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
+        if !self.card_mapped_supported() {
+            return None;
+        }
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(bytes, Ordering::Relaxed);
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: bytes.max(1),
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        let heap = made.ok().and(heap);
+        if let Some(heap) = &heap {
+            crate::hostmem::heap(pool, heap);
+        }
+        heap
     }
 
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write

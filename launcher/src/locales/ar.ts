@@ -1011,7 +1011,7 @@ export default {
   "Tree tessellation": "الترصيع الهندسي للأشجار",
   "Trigger Strength": "شدة مقاومة الزنادين",
   "Try FSR Quality with 2× frame generation on AMD or Intel.": "على بطاقات AMD أو Intel، جرّب وضع «الجودة» في FSR مع توليد الإطارات بمضاعف 2×.",
-  "Try this if the weather stops changing.": "جرّب هذا الخيار إذا توقّف الطقس عن التغيّر.",
+  "Try this if the weather stops changing. It can block the hurricane mission: turn it off before you play it.": "جرّب هذا الخيار إذا توقّف الطقس عن التغيّر. قد يعطّل مهمة الإعصار: أوقفه قبل لعبها.",
   "Turn back on if you see blocky edges.": "أعد تفعيله إذا ظهرت الحواف متكسّرة.",
   "Turn off": "إيقاف",
   "Turn on": "تفعيل",
@@ -1253,5 +1253,17 @@ export default {
   "Installed version: v{0}": "الإصدار المثبّت: ⁦v{0}⁩",
   "Could not check for updates. Check your connection and try again.": "تعذّر البحث عن تحديثات. تحقق من اتصالك وحاول مرة أخرى.",
   "The update was not installed. Your current version, saved games and settings are unchanged.": "لم يتم تثبيت التحديث. لم يتغير إصدارك الحالي ولا ألعابك المحفوظة ولا إعداداتك.",
-  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "تم تحديث VODKA NoMesh LowSpec إلى الإصدار ⁦v{0}⁩. ألعابك المحفوظة وإعداداتك ما زالت موجودة."
+  "VODKA NoMesh LowSpec was updated to v{0}. Your saved games and settings are still here.": "تم تحديث VODKA NoMesh LowSpec إلى الإصدار ⁦v{0}⁩. ألعابك المحفوظة وإعداداتك ما زالت موجودة.",
+  "Fast mesh path": "المسار السريع للهياكل",
+  "Higher FPS on AMD RX 5000 cards. Turn off if objects look broken or go missing.": "إطارات أعلى على بطاقات AMD RX 5000. أوقفه إذا بدت الأجسام مكسورة أو مختفية.",
+  "Free space": "تحرير مساحة",
+  "Clears the temporary loading cache. Never touches saves, settings, shaders, or the game.": "يمسح ذاكرة التحميل المؤقتة فقط. لا يلمس الحفظ أو الإعدادات أو المظللات أو اللعبة.",
+  "Delete the temporary loading cache ({0} GB)? Your saves, settings, and game files will stay safe.": "هل تريد حذف ذاكرة التحميل المؤقتة ({0} غيغابايت)؟ ستبقى ملفات الحفظ والإعدادات واللعبة آمنة.",
+  "Freed {0} GB.": "تم تحرير {0} غيغابايت.",
+  "Close the game before clearing the cache.": "أغلق اللعبة قبل تحرير الذاكرة المؤقتة.",
+  "Nothing to free.": "لا يوجد ما يمكن تحريره.",
+  "Fast mesh path needs shaders prepared again. Do it before you play.": "يحتاج مسار الشبكة السريع إلى تجهيز المظللات من جديد. افعل ذلك قبل اللعب.",
+  "Prepare Shaders finished ({0} fast-mesh failed). You can still play.": "اكتمل تجهيز المظللات (فشل {0} في المسار السريع). يمكنك اللعب.",
+  "Prepare Shaders finished ({0} fast-mesh unsaved). You can still play.": "اكتمل تجهيز المظللات (تعذر حفظ {0} في المسار السريع). يمكنك اللعب.",
+  "Prepare Shaders finished ({0} fast-mesh failed, {1} unsaved). You can still play.": "اكتمل تجهيز المظللات (فشل {0} وتعذر حفظ {1} في المسار السريع). يمكنك اللعب."
 } satisfies Record<string, string>

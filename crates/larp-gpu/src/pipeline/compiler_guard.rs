@@ -129,6 +129,14 @@ pub(crate) unsafe fn create(
     })
 }
 
+/// Whether a driver fault inside [`create`] comes back as an error.
+pub(crate) fn returns_faults() -> bool {
+    #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+    return native::enabled();
+    #[cfg(not(all(windows, target_env = "msvc", target_arch = "x86_64")))]
+    false
+}
+
 unsafe fn create_inner(
     desc: PipelineDesc<'_>,
     _blob: Option<&str>,

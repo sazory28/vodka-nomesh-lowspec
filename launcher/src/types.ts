@@ -80,6 +80,7 @@ export interface LaunchOptions {
   lowspecShadowMesh: 'off' | 'extended' | 'far' | 'all'
   lowspecAmbientProfile: 'stock' | 'balanced' | 'performance'
   lowspecMeshProfile: 'auto' | 'grouped' | 'safe'
+  lowspecFastMesh: boolean
   lowspecMeshSlots: number
   lowspecStreamLargePct: number
   lowspecCopyCapPct: number
@@ -188,6 +189,7 @@ export interface Package {
   status: 'Verified' | 'Installed' | 'Missing'
   missing: string[]
   mismatched: string[]
+  licenseWarnings?: string[]
 }
 
 export interface RuntimeProgress {

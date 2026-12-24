@@ -213,7 +213,7 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
-    /// When a DEFAULT or upload heap became completely free, cleared on reuse.
+    /// When the heap became completely free, cleared on reuse.
     empty_since: Option<u64>,
 }
 
@@ -311,6 +311,67 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bo
     pressure || (empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
 }
 
+/// Free RAM (MiB) under which cold spares of system memory go back
+/// (`VODKA_RX_RAM_LOW_MB`; 0 or unset: never). The commit and shared budgets the other
+/// trims look at can be far from their limits while the RAM itself runs out.
+fn ram_low_limit() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| std::env::var("VODKA_RX_RAM_LOW_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// How long a spare stays empty before low RAM takes it.
+const RAM_LOW_IDLE_MS: u64 = 5_000;
+
+/// Low once under `limit`, until a quarter more than it is free again.
+fn ram_low(was: bool, free: u64, limit: u64) -> bool {
+    limit != 0 && free < if was { limit + limit / 4 } else { limit }
+}
+
+/// The spare low RAM gives back at this tick: at most one, cold, and never the
+/// last empty upload heap, which keeps the next upload from making one.
+fn low_ram_spare(pools: &mut [Pool; KINDS], now: u64) -> Option<(Kind, Heap)> {
+    for (kind, keep) in [(Kind::Upload, 1), (Kind::ReadBack, 0), (Kind::Shared, 0)] {
+        let heaps = &mut pools[kind as usize].heaps;
+        if heaps.iter().flatten().filter(|h| h.empty()).count() <= keep {
+            continue;
+        }
+        let cold = |h: &Option<Heap>| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now, RAM_LOW_IDLE_MS));
+        if let Some(heap) = heaps.iter_mut().find(|h| cold(h)).and_then(Option::take) {
+            return Some((kind, heap));
+        }
+    }
+    None
+}
+
+fn trim_low_ram(now: u64) {
+    static LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static GONE: AtomicU64 = AtomicU64::new(0);
+    let limit = ram_low_limit();
+    if limit == 0 {
+        return;
+    }
+    let Some(free) = crate::host::available_physical_ram().map(|b| b >> 20) else { return };
+    let was = LOW.load(Ordering::Relaxed);
+    let low = ram_low(was, free, limit);
+    LOW.store(low, Ordering::Relaxed);
+    if low != was {
+        tracing::info!(low, free_mb = free, given_back_mb = GONE.load(Ordering::Relaxed) >> 20, "heaps: low RAM (VODKA_RX_RAM_LOW_MB)");
+    }
+    // The last one is still being released: another tick.
+    if !low || RELEASING.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let spare = low_ram_spare(&mut pools(), now);
+    if let Some((kind, heap)) = spare {
+        GONE.fetch_add(heap.size, Ordering::Relaxed);
+        tracing::info!(?kind, mb = heap.size >> 20, free_mb = free, "heaps: a spare given back, low RAM");
+        retire(kind, vec![heap]);
+    }
+}
+
+/// Batches handed to the releasing thread and not released yet.
+static RELEASING: AtomicU64 = AtomicU64::new(0);
+
 /// Trim one cold spare per tick, or all empty uploads under memory pressure.
 /// Freeing a heap can enter the driver, so release after unlocking the table.
 pub(crate) fn second() {
@@ -339,31 +400,34 @@ pub(crate) fn second() {
         }
     }
     if !retired.is_empty() {
-        retire_uploads(retired);
+        retire(Kind::Upload, retired);
     }
+    trim_low_ram(now);
 }
 
 /// Releasing a 128 MiB heap may block in the driver. Keep the sweep off the
 /// presentation thread, with a bounded backlog and a synchronous fallback.
-fn retire_uploads(heaps: Vec<Heap>) {
+fn retire(kind: Kind, heaps: Vec<Heap>) {
     use std::sync::{OnceLock, mpsc};
-    static REAPER: OnceLock<Option<mpsc::SyncSender<Vec<Heap>>>> = OnceLock::new();
-    let release_all = |batch: Vec<Heap>| {
+    static REAPER: OnceLock<Option<mpsc::SyncSender<(Kind, Vec<Heap>)>>> = OnceLock::new();
+    let release_all = |(kind, batch): (Kind, Vec<Heap>)| {
         for heap in batch {
-            release(Kind::Upload, Some(heap));
+            release(kind, Some(heap));
         }
+        RELEASING.fetch_sub(1, Ordering::Release);
     };
+    RELEASING.fetch_add(1, Ordering::AcqRel);
     let worker = REAPER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("larp-upload-release".into())
             .spawn(move || rx.into_iter().for_each(release_all)).ok().map(|_| tx)
     });
     match worker {
-        Some(tx) => match tx.try_send(heaps) {
+        Some(tx) => match tx.try_send((kind, heaps)) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => release_all(batch),
         },
-        None => release_all(heaps),
+        None => release_all((kind, heaps)),
     }
 }
 
@@ -549,7 +613,7 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         if !h.empty() {
             return;
         }
-        if kind.on_card() || retain {
+        if kind.on_card() || retain || ram_low_limit() != 0 {
             h.empty_since = Some(crate::host::now_ms());
         }
         if retain && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= UPLOAD_LIMIT {
@@ -621,6 +685,15 @@ mod tests {
     const ALL_KINDS: [Kind; KINDS] = [
         Kind::Card, Kind::Upload, Kind::ReadBack, Kind::Shared, Kind::CardTilesFixed, Kind::CardGeometryTiles,
     ];
+
+    #[test]
+    fn low_ram_holds_until_a_quarter_more_is_free() {
+        assert!(!ram_low(false, 2048, 2048));
+        assert!(ram_low(false, 2047, 2048));
+        assert!(ram_low(true, 2559, 2048));
+        assert!(!ram_low(true, 2560, 2048));
+        assert!(!ram_low(true, 0, 0), "0 turns it off");
+    }
 
     #[test]
     fn heap_names_distinguish_kinds_and_reused_slots() {

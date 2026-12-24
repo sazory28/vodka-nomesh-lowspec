@@ -42,6 +42,52 @@ enum Source {
     },
 }
 
+#[derive(Clone, Copy)]
+struct LicenseFile {
+    name: &'static str,
+    in_archive: Option<&'static str>,
+    url: Option<&'static str>,
+    sha256: &'static str,
+}
+
+impl LicenseFile {
+    const fn archive_or_url(
+        name: &'static str,
+        in_archive: &'static str,
+        url: &'static str,
+        sha256: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            in_archive: Some(in_archive),
+            url: Some(url),
+            sha256,
+        }
+    }
+
+    const fn archive_only(
+        name: &'static str,
+        in_archive: &'static str,
+        sha256: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            in_archive: Some(in_archive),
+            url: None,
+            sha256,
+        }
+    }
+
+    const fn from_url(name: &'static str, url: &'static str, sha256: &'static str) -> Self {
+        Self {
+            name,
+            in_archive: None,
+            url: Some(url),
+            sha256,
+        }
+    }
+}
+
 struct Package {
     id: &'static str,
     title: &'static str,
@@ -49,6 +95,8 @@ struct Package {
     folder: &'static str,
     source: Source,
     members: &'static [Member],
+    /// Optional license texts saved beside the runtime without blocking install or status.
+    licenses: &'static [LicenseFile],
 }
 
 const PACKAGES: &[Package] = &[
@@ -73,6 +121,7 @@ const PACKAGES: &[Package] = &[
                 "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
             ),
         ],
+        licenses: &[],
     },
     Package {
         id: "sdl",
@@ -95,6 +144,7 @@ const PACKAGES: &[Package] = &[
                 "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
             ),
         ],
+        licenses: &[],
     },
     Package {
         id: "dlss",
@@ -109,6 +159,11 @@ const PACKAGES: &[Package] = &[
             "",
             "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
         )],
+        licenses: &[LicenseFile::from_url(
+            "LICENSE.txt",
+            "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt",
+            "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
+        )],
     },
     Package {
         id: "dlss-rr",
@@ -122,6 +177,11 @@ const PACKAGES: &[Package] = &[
             "nvngx_dlssd.dll",
             "",
             "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        )],
+        licenses: &[LicenseFile::from_url(
+            "LICENSE.txt",
+            "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt",
+            "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
         )],
     },
     Package {
@@ -181,6 +241,7 @@ const PACKAGES: &[Package] = &[
                 "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9",
             ),
         ],
+        licenses: &[],
     },
     Package {
         id: "fsr",
@@ -207,6 +268,7 @@ const PACKAGES: &[Package] = &[
                 "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
             ),
         ],
+        licenses: &[],
     },
     Package {
         id: "helixsr",
@@ -232,6 +294,18 @@ const PACKAGES: &[Package] = &[
                 "lite/amd_fidelityfx_upscaler_dx12.dll",
                 "HelixSR-3.4.1/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll",
                 "8b3def5f363e3221c484ef6d196360c4695ac0ea66c02d8a88c26f51fc63fc94",
+            ),
+        ],
+        licenses: &[
+            LicenseFile::from_url(
+                "LICENSE",
+                "https://raw.githubusercontent.com/lonewolf0622/HelixSR/v3.4.1/LICENSE",
+                "82d30560db1603ce4b29c00d1ca3ff43de307e6bfac9497f8ca0c6cb5fb585b2",
+            ),
+            LicenseFile::from_url(
+                "THIRD_PARTY_NOTICES.md",
+                "https://raw.githubusercontent.com/lonewolf0622/HelixSR/v3.4.1/THIRD_PARTY_NOTICES.md",
+                "c739703921db3f6a23d4ee6cd166db352d351eb5cb6770994c1e6c45f51f1378",
             ),
         ],
     },
@@ -266,6 +340,7 @@ const PACKAGES: &[Package] = &[
                 "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
             ),
         ],
+        licenses: &[],
     },
     Package {
         id: "streamline",
@@ -309,6 +384,30 @@ const PACKAGES: &[Package] = &[
                 "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
             ),
         ],
+        licenses: &[
+            LicenseFile::archive_or_url(
+                "license.txt",
+                "license.txt",
+                "https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/v2.14.16/license.txt",
+                "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d",
+            ),
+            LicenseFile::archive_or_url(
+                "3rd-party-licenses.md",
+                "3rd-party-licenses.md",
+                "https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/v2.14.16/3rd-party-licenses.md",
+                "cb251639994465f31d2178c16acedf1ff4f9cef1c370a09782ed36d4c86c1dca",
+            ),
+            LicenseFile::archive_only(
+                "nvngx_dlss.license.txt",
+                "bin/x64/nvngx_dlss.license.txt",
+                "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294",
+            ),
+            LicenseFile::archive_only(
+                "reflex.license.txt",
+                "bin/x64/reflex.license.txt",
+                "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe",
+            ),
+        ],
     },
     Package {
         id: "mfg",
@@ -324,10 +423,11 @@ const PACKAGES: &[Package] = &[
             "MFGUnlocker.dll",
             "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
         )],
+        licenses: &[],
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 enum State {
     Verified,
     Installed,
@@ -335,6 +435,7 @@ enum State {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     id: &'static str,
     title: &'static str,
@@ -343,6 +444,8 @@ pub struct Status {
     status: State,
     missing: Vec<&'static str>,
     mismatched: Vec<&'static str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    license_warnings: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -416,6 +519,7 @@ fn status(root: &Path, package: &Package) -> Status {
         status,
         missing,
         mismatched,
+        license_warnings: Vec::new(),
     }
 }
 
@@ -434,6 +538,7 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                     status: State::Missing,
                     missing: package.members.iter().map(|file| file.name).collect(),
                     mismatched: Vec::new(),
+                    license_warnings: Vec::new(),
                 }
             }
         })
@@ -528,19 +633,32 @@ fn download(
     Ok(file)
 }
 
-fn stage(mut source: impl Read, parent: &Path, member: &Member) -> Result<NamedTempFile> {
+fn file_matches_sha256(path: &Path, expected: &str) -> bool {
+    path.is_file()
+        && File::open(path)
+            .ok()
+            .and_then(|file| hash(file).ok())
+            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+}
+
+fn stage_verified(
+    mut source: impl Read,
+    parent: &Path,
+    name: &str,
+    sha256: &str,
+) -> Result<NamedTempFile> {
     // Stage on the runtime filesystem so persisting into a subdirectory is atomic.
     let mut output = NamedTempFile::new_in(parent)?;
     let bytes = std::io::copy(&mut source.by_ref().take(MAX_MEMBER + 1), &mut output)?;
-    ensure!(
-        bytes <= MAX_MEMBER,
-        "{} exceeds the file size limit",
-        member.name
-    );
+    ensure!(bytes <= MAX_MEMBER, "{name} exceeds the file size limit");
     output.seek(SeekFrom::Start(0))?;
-    verify(&hash(&mut output)?, member.sha256, member.name)?;
+    verify(&hash(&mut output)?, sha256, name)?;
     output.as_file().sync_all()?;
     Ok(output)
+}
+
+fn stage(source: impl Read, parent: &Path, member: &Member) -> Result<NamedTempFile> {
+    stage_verified(source, parent, member.name, member.sha256)
 }
 
 type Staged<'a> = Vec<(&'a Member, NamedTempFile)>;
@@ -579,6 +697,86 @@ fn commit(dir: &Path, staged: Staged<'_>) -> Result<()> {
     Ok(())
 }
 
+pub fn attach_license_warnings(statuses: &mut [Status], warnings: &[(&'static str, Vec<String>)]) {
+    for (id, items) in warnings {
+        if let Some(entry) = statuses.iter_mut().find(|entry| entry.id == *id) {
+            entry.license_warnings.extend(items.iter().cloned());
+        }
+    }
+}
+
+fn save_optional_licenses_with<A: Read + Seek>(
+    dir: &Path,
+    title: &str,
+    licenses: &[LicenseFile],
+    archive: Option<&mut A>,
+    mut fetch: impl FnMut(&str, &str) -> Result<NamedTempFile>,
+    mut warn: impl FnMut(&str),
+) -> Vec<String> {
+    if licenses.is_empty() {
+        return Vec::new();
+    }
+    let mut zip = match archive {
+        Some(source) => {
+            let _ = source.seek(SeekFrom::Start(0));
+            ZipArchive::new(source).ok()
+        }
+        None => None,
+    };
+    let mut warnings = Vec::new();
+    for license in licenses {
+        let destination = dir.join(license.name);
+        if file_matches_sha256(&destination, license.sha256) {
+            continue;
+        }
+        let mut staged: Option<NamedTempFile> = None;
+        let mut last_error: Option<String> = None;
+        if let (Some(in_archive), Some(archive)) = (license.in_archive, zip.as_mut()) {
+            match archive
+                .by_name(in_archive)
+                .with_context(|| format!("Finding {in_archive} in the runtime archive"))
+                .and_then(|entry| stage_verified(entry, dir, license.name, license.sha256))
+            {
+                Ok(file) => staged = Some(file),
+                Err(error) => last_error = Some(format!("{error:#}")),
+            }
+        }
+        if staged.is_none()
+            && let Some(url) = license.url
+        {
+            match fetch(url, license.name)
+                .and_then(|file| stage_verified(file, dir, license.name, license.sha256))
+            {
+                Ok(file) => staged = Some(file),
+                Err(error) => last_error = Some(format!("{error:#}")),
+            }
+        }
+        let persist_result: Result<()> = match staged {
+            Some(file) => (|| {
+                if let Some(parent) = destination.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                file.persist(&destination)
+                    .with_context(|| format!("Installing {}", destination.display()))?;
+                Ok(())
+            })(),
+            None => Err(anyhow::anyhow!(
+                "{}",
+                last_error.unwrap_or_else(|| "Unavailable.".into())
+            )),
+        };
+        if let Err(error) = persist_result {
+            let message = format!(
+                "Warning: could not save license file {} for {title} ({error:#}). Component was still installed.",
+                license.name
+            );
+            warn(&message);
+            warnings.push(message);
+        }
+    }
+    warnings
+}
+
 fn lookup(id: &str) -> Result<&'static Package> {
     PACKAGES
         .iter()
@@ -592,12 +790,13 @@ fn install_one(
     root: &Path,
     package: &Package,
     current: &Status,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let dir = root.join(package.folder);
     fs::create_dir_all(&dir)?;
+    let mut archive_file = None;
     let staged = match package.source {
         Source::Archive { url, pin } => {
-            let file = download(
+            let mut file = download(
                 app,
                 client,
                 package,
@@ -606,7 +805,9 @@ fn install_one(
                 "Downloading official archive",
             )?;
             progress(app, package, "Verifying archive files", 0, None);
-            extract(file, &dir, package.members, pin)?
+            let staged = extract(&mut file, &dir, package.members, pin)?;
+            archive_file = Some(file);
+            staged
         }
         Source::Files { base } => {
             let mut staged = Vec::new();
@@ -627,43 +828,75 @@ fn install_one(
         }
     };
     progress(app, package, "Installing verified files", 0, None);
-    commit(&dir, staged)
+    commit(&dir, staged)?;
+    Ok(save_optional_licenses_with(
+        &dir,
+        package.title,
+        package.licenses,
+        archive_file.as_mut(),
+        |url, name| download(app, client, package, &dir, url, name),
+        |message| {
+            eprintln!("{message}");
+            progress(app, package, message, 0, None);
+        },
+    ))
 }
 
-pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
+pub fn install(
+    app: &AppHandle,
+    root: &Path,
+    id: Option<&str>,
+) -> Result<Vec<(&'static str, Vec<String>)>> {
     let client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(900))
         .user_agent("LARP Launcher/0.1")
         .build()?;
+    let mut all_warnings = Vec::new();
     if let Some(id) = id {
         let package = lookup(id)?;
         let current = status(root, package);
         if current.status != State::Verified {
-            install_one(app, &client, root, package, &current)?;
+            let warnings = install_one(app, &client, root, package, &current)?;
+            if !warnings.is_empty() {
+                all_warnings.push((package.id, warnings));
+            }
         }
-        return Ok(());
+        return Ok(all_warnings);
     }
     let mut errors = Vec::new();
     for package in PACKAGES {
         let current = status(root, package);
-        if current.status == State::Missing
-            && let Err(error) = install_one(app, &client, root, package, &current)
-        {
-            errors.push(format!("{}: {error:#}", package.title));
+        if current.status == State::Missing {
+            match install_one(app, &client, root, package, &current) {
+                Ok(warnings) => {
+                    if !warnings.is_empty() {
+                        all_warnings.push((package.id, warnings));
+                    }
+                }
+                Err(error) => {
+                    errors.push(format!("{}: {error:#}", package.title));
+                }
+            }
         }
     }
     ensure!(errors.is_empty(), "{}", errors.join("\n"));
-    Ok(())
+    Ok(all_warnings)
 }
 
-pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Result<()> {
+pub fn import(
+    app: &AppHandle,
+    root: &Path,
+    id: &str,
+    files: &[PathBuf],
+) -> Result<Vec<(&'static str, Vec<String>)>> {
     let package = lookup(id)?;
     let dir = root.join(package.folder);
     ensure!(!files.is_empty(), "Choose at least one runtime file");
     fs::create_dir_all(&dir)?;
     let mut staged = Vec::new();
+    let mut imported_archives = Vec::new();
     for file in files {
         let display = file
             .file_name()
@@ -681,13 +914,14 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             staged.push((member, stage(source, &dir, member)?));
         } else if let Source::Archive { pin, .. } = package.source {
             staged.extend(
-                extract(source, &dir, package.members, pin).with_context(|| {
+                extract(&mut source, &dir, package.members, pin).with_context(|| {
                     format!(
                         "{} is not a verified file or archive for {}",
                         display, package.title
                     )
                 })?,
             );
+            imported_archives.push(file.clone());
         } else {
             bail!(
                 "SHA-256 mismatch: {display} does not match a file for {}",
@@ -695,7 +929,36 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             );
         }
     }
-    commit(&dir, staged)
+    commit(&dir, staged)?;
+    let archive_licenses: Vec<LicenseFile> = package
+        .licenses
+        .iter()
+        .copied()
+        .filter(|license| license.in_archive.is_some())
+        .collect();
+    let mut warnings = Vec::new();
+    if !archive_licenses.is_empty() {
+        for path in imported_archives {
+            if let Ok(mut file) = File::open(&path) {
+                warnings.extend(save_optional_licenses_with(
+                    &dir,
+                    package.title,
+                    &archive_licenses,
+                    Some(&mut file),
+                    |_, _| bail!("License download skipped during local import."),
+                    |message| {
+                        eprintln!("{message}");
+                        progress(app, package, message, 0, None);
+                    },
+                ));
+            }
+        }
+    }
+    let mut all_warnings = Vec::new();
+    if !warnings.is_empty() {
+        all_warnings.push((package.id, warnings));
+    }
+    Ok(all_warnings)
 }
 
 #[cfg(test)]
@@ -802,5 +1065,243 @@ mod tests {
                 "lite/amd_fidelityfx_upscaler_dx12.dll",
             ]
         );
+    }
+
+    fn crc32_ieee(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let name_bytes = name.as_bytes();
+            let crc = crc32_ieee(data);
+            let len = data.len() as u32;
+            let name_len = name_bytes.len() as u16;
+            let offset = out.len() as u32;
+
+            out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn dlss_streamline_and_helixsr_pin_official_licenses_for_same_version() {
+        let is_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        for (id, version_marker, expected_names) in [
+            (
+                "dlss",
+                "9981c6350dc58c0ce21f024fd65e31e851c31689",
+                vec!["LICENSE.txt"],
+            ),
+            (
+                "dlss-rr",
+                "9981c6350dc58c0ce21f024fd65e31e851c31689",
+                vec!["LICENSE.txt"],
+            ),
+            (
+                "streamline",
+                "v2.14.16",
+                vec![
+                    "license.txt",
+                    "3rd-party-licenses.md",
+                    "nvngx_dlss.license.txt",
+                    "reflex.license.txt",
+                ],
+            ),
+            ("helixsr", "v3.4.1", vec!["LICENSE", "THIRD_PARTY_NOTICES.md"]),
+        ] {
+            let pkg = lookup(id).unwrap();
+            let names: Vec<&str> = pkg.licenses.iter().map(|l| l.name).collect();
+            assert_eq!(names, expected_names, "{id}");
+            for lic in pkg.licenses {
+                assert!(is_sha256(lic.sha256), "{id}/{} sha256", lic.name);
+                assert!(
+                    lic.in_archive.is_some() || lic.url.is_some(),
+                    "{id}/{} needs a source",
+                    lic.name
+                );
+                if let Some(url) = lic.url {
+                    assert!(url.starts_with("https://"), "{id}/{} must use https", lic.name);
+                    assert!(
+                        url.contains(version_marker),
+                        "{id}/{} url must pin {version_marker}",
+                        lic.name
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            lookup("dlss").unwrap().licenses[0].sha256,
+            lookup("dlss-rr").unwrap().licenses[0].sha256
+        );
+    }
+
+    #[test]
+    fn missing_or_invalid_optional_license_warns_without_blocking_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let pkg = lookup("dlss").unwrap();
+        let dir = temp.path().join(pkg.folder);
+        fs::create_dir_all(&dir).unwrap();
+        // Required member valid while optional LICENSE.txt is missing -> still Verified.
+        static REQUIRED: Member = Member::new(
+            "sample.dll",
+            "",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        );
+        static LICENSES: [LicenseFile; 1] = [LicenseFile::from_url(
+            "LICENSE.txt",
+            "https://example.invalid/LICENSE.txt",
+            "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
+        )];
+        let synthetic = Package {
+            id: "dlss",
+            title: "Synthetic DLSS",
+            detail: "",
+            folder: "dlss",
+            source: Source::Files { base: "https://example.invalid" },
+            members: std::slice::from_ref(&REQUIRED),
+            licenses: &LICENSES,
+        };
+        fs::write(dir.join("sample.dll"), b"abc").unwrap();
+        assert_eq!(status(temp.path(), &synthetic).status, State::Verified);
+
+        let mut warned = Vec::new();
+        let mut no_archive: Option<std::io::Cursor<Vec<u8>>> = None;
+        let warnings = save_optional_licenses_with(
+            &dir,
+            synthetic.title,
+            synthetic.licenses,
+            no_archive.as_mut(),
+            |_, _| bail!("HTTP error 404."),
+            |msg| warned.push(msg.to_owned()),
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warned, warnings);
+        assert!(warnings[0].contains("LICENSE.txt"));
+        assert!(!dir.join("LICENSE.txt").exists());
+        assert_eq!(status(temp.path(), &synthetic).status, State::Verified);
+
+        // Wrong SHA-256 must warn and never persist or overwrite an existing file.
+        fs::write(dir.join("LICENSE.txt"), b"keep-existing").unwrap();
+        let bad_sha = save_optional_licenses_with(
+            &dir,
+            synthetic.title,
+            synthetic.licenses,
+            no_archive.as_mut(),
+            |_, _| {
+                let mut f = NamedTempFile::new_in(&dir)?;
+                f.write_all(b"tampered")?;
+                f.seek(SeekFrom::Start(0))?;
+                Ok(f)
+            },
+            |_| {},
+        );
+        assert_eq!(bad_sha.len(), 1);
+        assert!(bad_sha[0].contains("SHA-256 mismatch"));
+        assert_eq!(fs::read(dir.join("LICENSE.txt")).unwrap(), b"keep-existing");
+    }
+
+    #[test]
+    fn optional_license_extracts_from_archive_falls_back_to_url_and_skips_verified() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let licenses = [
+            LicenseFile::archive_only("from_zip.txt", "docs/from_zip.txt", abc_sha),
+            LicenseFile::archive_or_url(
+                "fallback.txt",
+                "docs/missing.txt",
+                "https://example.invalid/fallback.txt",
+                abc_sha,
+            ),
+        ];
+        let mut archive = std::io::Cursor::new(stored_zip(&[("docs/from_zip.txt", b"abc")]));
+        let mut fetches = 0usize;
+        let warnings = save_optional_licenses_with(
+            dir,
+            "Test Package",
+            &licenses,
+            Some(&mut archive),
+            |_, _| {
+                fetches += 1;
+                let mut f = NamedTempFile::new_in(dir)?;
+                f.write_all(b"abc")?;
+                f.seek(SeekFrom::Start(0))?;
+                Ok(f)
+            },
+            |_| {},
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(fetches, 1);
+        assert_eq!(fs::read(dir.join("from_zip.txt")).unwrap(), b"abc");
+        assert_eq!(fs::read(dir.join("fallback.txt")).unwrap(), b"abc");
+
+        // Second pass skips both files because they already match SHA-256.
+        let second = save_optional_licenses_with(
+            dir,
+            "Test Package",
+            &licenses,
+            Some(&mut archive),
+            |_, _| {
+                fetches += 1;
+                bail!("must not refetch verified license");
+            },
+            |_| {},
+        );
+        assert!(second.is_empty());
+        assert_eq!(fetches, 1);
     }
 }
